@@ -1,0 +1,23 @@
+# rtai-project requirements
+# Python 3.10
+# Core dependencies
+numpy==2.2.1
+pytest==8.4.2
+scipy==1.15.1
+scikit-learn==1.7.2
+tqdm==4.67.1
+tomli==2.3.0
+lark==1.3.0
+pydantic==2.12.3
+
+# Gurobi
+gurobipy==12.0.3
+
+# Linux and Windows use the CPU-only builds.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.4.0+cpu; sys_platform != "darwin"
+torchvision==0.19.0+cpu; sys_platform != "darwin"
+
+# macOS wheels have no +cpu suffix and support CPU execution on Apple Silicon.
+torch==2.4.0; sys_platform == "darwin"
+torchvision==0.19.0; sys_platform == "darwin"
