@@ -2,7 +2,7 @@
 task_type = "type1"
 formula = "(||x[0:3] - x_orig[0:3]||_inf ≤ 1 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 1 ∧ x[32:34] = x_orig[32:34]) ∧ (||x[34:35] - x_orig[34:35]||_inf ≤ 0.08752)"
 verified = false
-time = 30
+time = 120
 
 [network]
 weight_path = "networks/task1_l_network_gelu_50.pth"

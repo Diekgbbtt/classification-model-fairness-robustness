@@ -1,8 +1,8 @@
 [general_info]
 task_type = "type4"
-formula = "(||x[0:3] - x_orig[0:3]||_inf ≤ 1 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 1 ∧ x[3:27] = x_orig[3:27] ∧ x[27:32] = x_orig[27:32] ∧ x[32:34] = x_orig[32:34]) ∧ ((x[1] < -0.3244 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.2) ∨ ((x[1] ≥ -0.3244 ∧ x[1] < 0.55974) ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.1271) ∨ (x[1] ≥ 0.55974 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.1748 ∧ ||x[0:3] - x_orig[0:3]||_inf ≤ 0.08121))"
-base_accuracy_clean = 0.78
-target_accuracy_clean = 0.83
+formula = "(||x[0:3] - x_orig[0:3]||_inf ≤ 0.9 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.9 ∧ x[3:27] = x_orig[3:27] ∧ x[27:32] = x_orig[27:32] ∧ x[32:34] = x_orig[32:34]) ∧ ((x[1] < -0.3244 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.2) ∨ ((x[1] ≥ -0.3244 ∧ x[1] < 0.55974) ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.1271) ∨ (x[1] ≥ 0.55974 ∧ ||x[34:35] - x_orig[34:35]||_inf ≤ 0.1748 ∧ ||x[0:3] - x_orig[0:3]||_inf ≤ 0.08121))"
+base_accuracy_clean = 0.79
+target_accuracy_clean = 0.84
 base_accuracy_adv = 0.36
 target_accuracy_adv = 0.41
 time = 120

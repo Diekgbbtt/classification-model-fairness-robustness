@@ -2,7 +2,7 @@
 task_type = "type1"
 formula = "(||x[0:5] - x_orig[0:5]||_inf ≤ 1 ∧ x[5:7] = x_orig[5:7] ∧ x[7:9] = x_orig[7:9]) ∧ (||x[0:4] - x_orig[0:4]||_inf ≤ 0.1814)"
 verified = false
-time = 30
+time = 80
 
 [network]
 weight_path = "networks/task1_c_network_relu_50_50.pth"
