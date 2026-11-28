@@ -748,6 +748,7 @@ def evaluate(path, cfg, args):
     tgt = spec.input.target
     lb, ub = tgt[:50], tgt[50:]
     total_cap = args.total_cap if args.total_cap is not None else float(spec.general_info.time)
+    total_cap *= args.time_scale
     worst = -float("inf")
     solved = 0
     capped = False
@@ -1040,6 +1041,8 @@ def main():
     ap.add_argument("--configs", nargs="+", default=[])
     ap.add_argument("--specs", nargs="+", default=[])
     ap.add_argument("--total-cap", type=float, default=None)
+    ap.add_argument("--time-scale", type=float, default=1.0,
+                    help="scale all time budgets, e.g. 0.8 for 8 of 10 cores")
     ap.add_argument("--face-cap", type=float, default=None)
     ap.add_argument("--bound-cap", type=float, default=None)
     ap.add_argument("--workers", type=int, default=None)
@@ -1075,6 +1078,11 @@ def main():
                 cfg = replace(cfg, bound_cap=args.bound_cap)
             if args.workers is not None:
                 cfg = replace(cfg, workers=args.workers)
+            cfg = replace(
+                cfg,
+                face_cap=cfg.face_cap * args.time_scale,
+                bound_cap=cfg.bound_cap * args.time_scale,
+            )
             try:
                 rec = evaluate(spec_path, cfg, args)
             except Exception as exc:
