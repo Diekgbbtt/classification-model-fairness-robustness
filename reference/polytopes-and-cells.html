@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference - Polytopes and Cells</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">RTAI fairness certification · reference</p>
+<h1>Polytopes and Cells</h1>
+<p class="subtitle">The geometry vocabulary behind the MILP engine, built bottom up.</p>
+
+<h2>From hyperplane to polytope</h2>
+<dl>
+<dt><strong>Hyperplane</strong></dt>
+<dd>The set {v : aᵀv = c}. In 2D, a straight line. In 3D, a flat sheet.</dd>
+<dt><strong>Half-space</strong></dt>
+<dd>The set {v : aᵀv ≤ c}. A hyperplane plus everything on one side.</dd>
+<dt><strong>Polyhedron</strong></dt>
+<dd>The intersection of finitely many half-spaces and hyperplanes. Equivalently, the solution set of
+a finite system Ax ≤ b, Ex = f. Flat sides in any dimension. It may be unbounded. The empty set counts too.</dd>
+<dt><strong>Polytope</strong></dt>
+<dd>A polyhedron that is also bounded. A closed, flat-sided, finite solid.</dd>
+</dl>
+
+<h2>Properties</h2>
+<table>
+<tr><th>Property</th><th>Polyhedron</th><th>Polytope</th></tr>
+<tr><td>Convex</td><td>yes</td><td>yes</td></tr>
+<tr><td>Finitely many flat faces</td><td>yes</td><td>yes</td></tr>
+<tr><td>Bounded</td><td>not necessarily</td><td>always</td></tr>
+<tr><td>Guaranteed vertices</td><td>no</td><td>yes</td></tr>
+</table>
+
+<p>Two representations describe the same polytope. The <strong>H-representation</strong> is a list of
+inequalities, Ax ≤ b. The <strong>V-representation</strong> is the convex hull of finitely many points.
+Encoding work happens in H-language. Intuition often comes in V-language.</p>
+
+<p><strong>The vertex property.</strong> A linear objective on a polytope always reaches its optimum at
+a vertex. This is why one LP decides a cell exactly, over every point of the cell.</p>
+
+<h2>Examples and non-examples</h2>
+<table>
+<tr><th>Set</th><th>Status</th><th>Why</th></tr>
+<tr><td>Box, rectangle, triangle</td><td>polytope</td><td>Bounded intersection of half-spaces</td></tr>
+<tr><td>L1 ball (a diamond in 2D)</td><td>polytope</td><td>Σ |v_i| ≤ ε is expressible with epigraph variables</td></tr>
+<tr><td>Half-space, slab, cone</td><td>polyhedron, unbounded</td><td>Flat, convex, but escapes to infinity</td></tr>
+<tr><td>L2 ball (a disk in 2D)</td><td>convex, not polyhedral</td><td>Curved boundary. No finite list of Ax ≤ b describes it</td></tr>
+<tr><td>Union of two separate boxes</td><td>neither</td><td>Not convex. This is what a disjunction produces</td></tr>
+</table>
+
+<h2>The cell</h2>
+<p>A <strong>cell</strong> is a piece of the input region where every switch of the MILP is pinned:</p>
+<pre><code>cell = region S_φ  ∩  {every ReLU s fixed}  ∩  {one branch y fixed}  ∩  {one face w fixed}</code></pre>
+<p>With every binary fixed, no nonlinearity remains. All constraints are linear, so the cell is a
+polytope. On it, the network is one affine map, and the image f(cell) is a polytope in latent space.</p>
+
+<p>The one-dimensional example with a single ReLU, a(x) = x - 0.5, region [0, 1]:</p>
+<pre><code>s free:   |--------|--------|     one region, one kink
+          0      0.5       1
+
+s = 0:    |--------|              cell 1: x ≤ 0.5, z = 0
+s = 1:             |--------|     cell 2: x ≥ 0.5, z = x - 0.5</code></pre>
+
+<p>Two facts connect the vocabulary to the engine:</p>
+<ul>
+<li>The branch-and-bound tree enumerates switch assignments. Each leaf is one cell.
+A tree node corresponds to a subset of the region, never to a neuron.</li>
+<li>A disjunction produces a <em>union</em> of polytopes, which is not convex. That is exactly why
+its encoding gives every branch a binary and lets the tree walk the cells one by one.</li>
+</ul>
+
+<footer>
+Companion pages: <a href="milp-cheatsheet.html">MILP Encoding Cheat Sheet</a> ·
+Lessons: <a href="../lessons/0001-milp-encoding-layer.html">0001 The MILP Encoding Layer</a> ·
+<a href="../lessons/0002-region-compiler.html">0002 The Region Compiler</a>
+</footer>
+
+</main>
+</body>
+</html>

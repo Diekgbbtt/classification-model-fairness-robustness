@@ -1,0 +1,9 @@
+{"spec": "test_cases/task1/task1_14.toml", "config": "par8_h16", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_14.toml", "config": "par8_h16_lp", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_14.toml", "config": "par8_b400_h16", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_3.toml", "config": "par8_h16", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_3.toml", "config": "par8_h16_lp", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_3.toml", "config": "par8_b400_h16", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_1.toml", "config": "par8_h16", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_1.toml", "config": "par8_h16_lp", "error": "NotImplementedError: Flatten"}
+{"spec": "test_cases/task1/task1_1.toml", "config": "par8_b400_h16", "error": "NotImplementedError: Flatten"}

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0002 - The Region Compiler</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+<script defer src="../assets/quiz.js"></script>
+</head>
+<body>
+<main>
+
+<p class="kicker">RTAI fairness certification · lesson 0002</p>
+<h1>The Region Compiler</h1>
+<p class="subtitle">Stage 1 of the encoding layer: from formula string to a constraint object.</p>
+
+<div class="box warn">
+<h4>Mission tie-in</h4>
+<p>Task 1 needs the region. Task 3 needs the same region. Task 4 will reuse it again.
+So Stage 1 is built once and consumed everywhere.
+The README says it plainly: finding a suitable abstraction from the formulas to practical
+constraints on the input helps across all tasks. This lesson builds that abstraction.</p>
+</div>
+
+<h2>What the parser gives you</h2>
+
+<p><code>project_code/utils/formula_parsing.py</code> turns the formula string into an AST.
+You do not touch the parser. You walk its output.
+These are the shapes you will meet:</p>
+
+<table>
+<tr><th>Formula text</th><th>AST shape</th></tr>
+<tr><td>(A ∧ B) ∧ C</td><td><code>And(And(A, B), C)</code>. Nested, not a list.</td></tr>
+<tr><td>x[0:5]</td><td><code>Var("x[0:5]")</code>. The slice is part of the name string.</td></tr>
+<tr><td>x[3]</td><td><code>Var("x[3:4]")</code>. A single index becomes a slice.</td></tr>
+<tr><td>‖x[0:5] - x_orig[0:5]‖<sub>∞</sub> ≤ 0.5</td><td><code>Cmp("&lt;=", Abs(Sub(Var("x[0:5]"), Var("x_orig[0:5]"))), Float(0.5))</code></td></tr>
+<tr><td>‖x[0:5] - x_orig[0:5]‖<sub>1</sub> ≤ 0.4</td><td><code>Cmp("&lt;=", NormP(Sub(...), 1.0), Float(0.4))</code></td></tr>
+<tr><td>x[3] &lt; -0.503684</td><td><code>Cmp("&lt;", Var("x[3:4]"), Float(-0.503684))</code></td></tr>
+<tr><td>x[5:8] = x_orig[5:8]</td><td><code>Cmp("=", Var("x[5:8]"), Var("x_orig[5:8]"))</code></td></tr>
+</table>
+
+<div class="box bad">
+<h4>Three gotchas</h4>
+<p><strong>Var names embed slices.</strong> Split the name on the bracket and parse the slice text yourself.
+The parser gives you no list of indices.</p>
+<p><strong>Resolve x_orig immediately.</strong> The spec field <code>input.input</code> holds the
+x_orig vector. Substitute those numbers into every atom. After that, each atom talks only about
+x' and constants.</p>
+<p><strong>‖·‖<sub>∞</sub> arrives as Abs, never as NormP.</strong> NormP means p = 1.0 or p = 2.0.
+Different node, different treatment.</p>
+</div>
+
+<h2>The walk</h2>
+
+<p>One recursive walk does everything. It carries a context: the guards currently forced.</p>
+
+<pre><code>def walk(f, guards):
+    if f is And:                     # conjunction: both sides must hold
+        walk(f.left,  guards)
+        walk(f.right, guards)
+    elif f is Or:                    # flatten nested Ors into one group
+        branches = flatten_or(f)
+        y = [new_binary() for b in branches]
+        emit_sum(y == 1)             # exactly one branch active
+        for branch, y_b in zip(branches, y):
+            walk(branch, guards + [y_b])
+    elif f is Cmp:                   # an atom
+        emit(f, guards)
+    elif f is True_:
+        pass
+    else:                            # Not, Impl, Iff, False_
+        raise NotImplementedError   # not needed in levels 1 to 6</code></pre>
+
+<p><code>emit(atom, guards)</code> writes into the region object.
+A <strong>guarded</strong> constraint activates only when its guard is 1.
+An <strong>unguarded</strong> constraint holds always.
+In the provided levels, disjunctions sit only in the second clause and wrap flat atom lists,
+so one guard per atom is enough. Nested Or inside Or stacks a second guard onto the tuple:
+the type supports it from day one, even though the provided corpus has none.</p>
+
+<h2>The atoms: pattern to action</h2>
+
+<table>
+<tr><th>AST pattern</th><th>Action</th></tr>
+<tr><td><code>Cmp("=", Var("x[a:b]"), Var("x_orig[a:b]"))</code></td>
+<td>Pin the slice: lb[i] = ub[i] = x_orig[i]. Bounds only, no variables. Valid on categorical blocks and continuous slices.</td></tr>
+<tr><td><code>Cmp("&lt;=", Abs(Sub(Var, Var)), Float ε)</code>, same slice both sides</td>
+<td>Free continuous block: widen then intersect, lb[i] ≥ x_orig[i] - ε, ub[i] ≤ x_orig[i] + ε. Guarded bounds land in the branch overlay, never in the global bounds.</td></tr>
+<tr><td><code>Cmp("&lt;=", NormP(Sub, 1.0), Float ε)</code></td>
+<td>Epigraph group: t_i ≥ δ_i, t_i ≥ -δ_i, and the budget Σ t_i ≤ ε guarded by the current guards. Exact polytope.</td></tr>
+<tr><td><code>Cmp("&lt;=", NormP(Sub, 2.0), Float ε)</code></td>
+<td>Carry it into the region with p = 2.0. The L2 ball is not polyhedral, so the builder owns the treatment decision. The corpus contains a live L2 spec: task1_9.</td></tr>
+<tr><td><code>Cmp("&lt;", Var("x[i:i+1]"), Float c)</code> and friends</td>
+<td>Strict comparison. Emit the closed bound (see the box below).</td></tr>
+<tr><td><code>Cmp("!=", ...)</code></td>
+<td>Raise. Not needed in the provided levels.</td></tr>
+</table>
+
+<p>One more dispatch rule: read the feature kind from the spec.
+A norm atom must touch only <code>continuous_features</code>.
+An equality may cover a categorical block or a continuous slice.
+A block with no equality anywhere is a <strong>free categorical</strong>: record it,
+because Stage 2 must give it one-hot binaries.</p>
+
+<h2>Soundness rules</h2>
+
+<ul>
+<li>The region is the <strong>intersection</strong> of everything emitted, across both clauses.</li>
+<li>Two atoms touching the same index: intersect. Uppers take the min, lowers take the max. Never widen.</li>
+<li>A pinned index stays pinned. A later bound on the same index can only confirm it.</li>
+<li>Only the strict comparison loses anything, and it loses in the safe direction:
+the closed bound contains the open set.</li>
+</ul>
+
+<h2>The region object</h2>
+
+<p>This is the contract between Stage 1 and Stages 2 to 4.
+The model builder consumes it and never looks at the formula again.</p>
+
+<pre><code>GuardId = int                          # unique across the whole Region
+
+class BoundClause:                     # product of one bound atom
+    index: int
+    lb: float | None
+    ub: float | None
+    guards: tuple[GuardId, ...] = ()   # conjunction of guards; () = global
+
+class NormBudget:                      # product of one norm atom
+    indices: tuple[int, ...]
+    epsilon: float
+    p: float                           # 1.0 exact; 2.0 needs the L2 decision
+
+class DisjunctionBranches:             # product of one Or
+    guards: tuple[GuardId, ...]        # one binary per branch, sum == 1
+    parent: GuardId | None = None      # None: top-level Or
+
+class SimilarityRegion:
+    n                                  # number of features
+    categorical_blocks                 # index groups with one-hot semantics
+    bound_clauses                      # tuple[BoundClause, ...]
+    norm_budgets                       # tuple[NormBudget, ...]
+    branch_groups                      # tuple[DisjunctionBranches, ...]</code></pre>
+
+<p>An <strong>empty guards tuple means global</strong>: the clause holds always.
+A nonempty tuple means: active only when every guard in it is 1.
+Global bounds, branch overlays, pinned indices, and free categoricals are all
+<strong>derived views</strong> over these five fields, computed by pure functions.
+Nothing is stored twice.</p>
+
+<div class="box warn">
+<h4>The overlay rule</h4>
+<p>A guarded bound never tightens the global view of a feature. It lands on its branch only.
+The model builder later writes it as a big-M constraint on that branch's binary.
+Mixing the two is the classic region compiler bug: it would cut away points that the
+other branches allow.</p>
+</div>
+
+<h2>Worked example: task1_4</h2>
+
+<p>The spec has 35 features: 4 continuous (indices 0, 1, 2, 34) and 3 categorical blocks.
+The formula is level 4 style with a threshold disjunction:</p>
+
+<pre><code>( ‖x[0:3] - x_orig[0:3]‖∞ ≤ 1  ∧  ‖x[34:35] - x_orig[34:35]‖∞ ≤ 1
+  ∧  x[3:27] = x_orig[3:27]  ∧  x[27:32] = x_orig[27:32]  ∧  x[32:34] = x_orig[32:34] )
+∧
+( ( x[0] &lt; 1.0187  ∧  ‖x[0:2] - x_orig[0:2]‖∞ ≤ 0.1764 )
+∨ ( x[0] ≥ 1.0187  ∧  ‖x[34:35] - x_orig[34:35]‖∞ ≤ 0.2  ∧  ‖x[2:3] - x_orig[2:3]‖∞ ≤ 0.2 ) )</code></pre>
+
+<p>The walk produces:</p>
+
+<ol>
+<li>Clause 1, unguarded: x'[0], x'[1], x'[2], x'[34] free within ±1 of x_orig.
+Indices 3 to 33 pinned to their one-hot values. No free categoricals, so no one-hot binaries later.</li>
+<li>Branch y1 (guarded): overlay x'[0] ≤ 1.0187 (the closed bound for the strict atom) and
+x'[0] ∈ [0.8533, 1.2061] from the norm. Intersected inside the overlay: x'[0] ∈ [0.8533, 1.0187],
+x'[1] ∈ [-1.0936, -0.7408].</li>
+<li>Branch y2 (guarded): overlay x'[0] ≥ 1.0187, x'[34] ∈ [-0.6666, -0.2666],
+x'[2] ∈ [-0.8872, -0.4872].</li>
+<li>Group: y1 + y2 = 1.</li>
+</ol>
+
+<p>The global ±1 bounds from clause 1 stay untouched in lb and ub.
+Each overlay tightens inside its branch only.</p>
+
+<div class="box ok">
+<h4>The geometric picture</h4>
+<p>Two boxes in the four free dimensions, glued along the hyperplane x'[0] = 1.0187.
+The switch y picks the side.
+The branch-and-bound tree will walk exactly these cells,
+and the region compiler has already written the map.
+Note also: x_orig[0] = 1.0297, so the reference individual sits in the y2 cell.
+It always satisfies its own formula.</p>
+</div>
+
+<h2>Strict comparisons: the sound recipe</h2>
+
+<p>Lesson 0001 suggested the margin as the default. That was too loose. The sound default is:</p>
+
+<ul>
+<li>Encode x &lt; c as x ≤ c. The closed version is a <strong>superset</strong> of the open set,
+so a verified result stays sound.</li>
+<li>If the solver reports a counterexample sitting exactly on c, re-solve with x ≤ c - τ for a tiny τ.
+A strict counterexample certifies <em>not verified</em>.</li>
+<li>Reporting <em>not verified</em> costs nothing, so the fallback is always safe.</li>
+</ul>
+
+<p>Why the re-solve works: the encoder is continuous.
+If f(x*) escapes the box with a positive margin at x* = c,
+then points just below c escape too, and the margin re-solve will find one.</p>
+
+<h2>Practice</h2>
+
+<div class="quiz">
+<p class="quiz-q">An equality atom x[5:8] = x_orig[5:8] produces ...</p>
+<div class="quiz-opts">
+<button data-correct="true" data-why="lb = ub = x_orig_i. The cheapest constraint in the book, no variables needed.">a pinned value for each feature</button>
+<button data-correct="false" data-why="Switches belong to disjunctions and ReLUs, not to equalities.">a binary switch for each branch</button>
+<button data-correct="false" data-why="Epigraphs belong to norm atoms, not to equalities.">an epigraph for each absolute value</button>
+<button data-correct="false" data-why="Unions come from disjunctions. An equality is a single pinned point.">a union of two separate polytopes</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">The compiled region of both clauses is ...</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="Unions come from Or. The root of the formula is an And.">the union of the two boxes</button>
+<button data-correct="true" data-why="Every atom of both clauses must hold at once. Intersection.">the intersection of the clauses</button>
+<button data-correct="false" data-why="Averaging has no meaning for constraint sets.">the average of the clause sets</button>
+<button data-correct="false" data-why="The first clause matters: it fixes categoricals and gives the global bounds.">the second clause set alone</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">Constraints inside one disjunction branch activate when ...</p>
+<div class="quiz-opts">
+<button data-correct="true" data-why="The branch binary is 1, so its big-M term vanishes and the constraints bind.">its branch binary equals one</button>
+<button data-correct="false" data-why="Leaves of the search tree are a solver concept. Constraints do not know about the tree.">the solver reaches a leaf</button>
+<button data-correct="false" data-why="The objective value plays no role in whether a constraint binds.">the objective value is zero</button>
+<button data-correct="false" data-why="Only the branch's own binary matters. Other binaries can be anything.">all other binaries equal zero</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">A strict comparison x[3] &lt; c encodes as ...</p>
+<div class="quiz-opts">
+<button data-correct="true" data-why="The closure is a superset of the open set, so a verified result stays sound.">the closed bound with no margin</button>
+<button data-correct="false" data-why="An open condition cannot be written with linear constraints at all.">the exact same strictly open condition</button>
+<button data-correct="false" data-why="A default margin shrinks the region and breaks soundness of verified.">a margin below c always applied</button>
+<button data-correct="false" data-why="Epigraphs are for norms, not for plain bounds.">an auxiliary epigraph on the delta</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">An L1 atom compiles to ...</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="One box per index is the L∞ encoding. Different atom.">one box per continuous feature index</button>
+<button data-correct="true" data-why="Auxiliaries above each absolute delta, plus the shared budget Σ t_i ≤ ε. Exact polytope.">auxiliary values above each absolute delta</button>
+<button data-correct="false" data-why="The curved ball is L2. It is the one that needs special treatment.">a curved ball kept as is</button>
+<button data-correct="false" data-why="Binaries belong to one-hot blocks and ReLUs, not to L1 budgets.">a binary for each feature index</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<h2>Sources and next steps</h2>
+
+<ul>
+<li><strong>Primary source</strong>:
+<a href="../../samples/formula_specifications.md">samples/formula_specifications.md</a>.
+It is the contract your compiler must satisfy, level by level.</li>
+<li>The logic family behind the atoms, including norm semantics:
+<a href="https://files.sri.inf.ethz.ch/website/papers/icml19-dl2.pdf">DL2, Fischer et al., ICML 2019</a>.</li>
+<li>Exact handling of strictness in MILP verification:
+<a href="https://arxiv.org/abs/1711.07356">Tjeng, Xiao, Tedrake, ICLR 2019</a>.</li>
+<li>Geometry vocabulary: <a href="../reference/polytopes-and-cells.html">Polytopes and Cells</a>.</li>
+<li>Full Region v2 design, with invariants, views, naming grammar, and the adversarial findings
+report: <a href="../reference/region-design.html">Region Design</a>.</li>
+<li>Quick lookup: <a href="../reference/milp-cheatsheet.html">MILP Encoding Cheat Sheet</a>.</li>
+<li>Previous lesson: <a href="0001-milp-encoding-layer.html">0001 The MILP Encoding Layer</a>.</li>
+</ul>
+
+<p><strong>Next lesson (0003)</strong>: the model builder.
+Region object in, Gurobi model out: variables, affine layer constraints, the ReLU big-M block,
+and bound propagation for tight M values.</p>
+
+<footer>
+This is a teaching workspace. Ask me, your teacher, anything that stayed unclear:
+in the chat, at any time, with any level of primitive detail.
+Created 2026-11-11.
+</footer>
+
+</main>
+</body>
+</html>

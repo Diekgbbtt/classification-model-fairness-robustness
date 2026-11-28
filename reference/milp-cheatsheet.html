@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference - MILP Encoding Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">RTAI fairness certification · reference</p>
+<h1>MILP Encoding Cheat Sheet</h1>
+<p class="subtitle">The compressed form of lesson 0001. Optimized for quick lookup while you code.</p>
+
+<h2>Words</h2>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>Variable</td><td>An unknown number the solver may choose. Continuous or integer (here: binary).</td></tr>
+<tr><td>Constraint</td><td>A linear equality or inequality the variables must obey.</td></tr>
+<tr><td>Objective</td><td>One linear expression built from variables, to minimize or maximize.</td></tr>
+<tr><td>LP</td><td>All variables continuous. Feasible set is a polytope. Fast to solve.</td></tr>
+<tr><td>MILP</td><td>Mixed-integer LP. Some variables are integers (here: 0/1 switches). NP-hard, solved by tree search.</td></tr>
+<tr><td>LP relaxation</td><td>The same model with integrality dropped. Optimistic bound on the true optimum.</td></tr>
+<tr><td>Branch and bound</td><td>Tree search: split on fractional binaries, prune with LP bounds, end with a proof.</td></tr>
+<tr><td>Epigraph</td><td>An auxiliary variable plus two linear constraints, replacing a nonlinear expression such as |d|.</td></tr>
+<tr><td>Big-M</td><td>A large constant that makes a constraint vacuous when a linked binary is off.</td></tr>
+</table>
+
+<h2>The two core tricks</h2>
+<pre><code>Epigraph for |d| (not linear on its own):
+    t &gt;=  d        t &gt;= -d        t &gt;= 0
+    -&gt; at any optimum, t = |d|
+
+Big-M for IF y = 1 THEN a^T v &lt;= c:
+    a^T v &lt;= c + M (1 - y)
+    y = 1: active.  y = 0: vacuous if M is large enough.
+    Always pick the smallest M that the variable bounds allow.</code></pre>
+
+<h2>Atom to encoding</h2>
+<table>
+<tr><th>Formula atom</th><th>MILP encoding</th><th>Notes</th></tr>
+<tr><td>x[a:b] = x_orig[a:b]</td><td>Set lb = ub = x_orig_i (bounds only)</td><td>Cheapest constraint type. No variables needed.</td></tr>
+<tr><td>‖x[a:b] - x_orig‖∞ ≤ ε</td><td>δ_i ∈ [-ε, ε] for each i in slice</td><td>A box. Exact.</td></tr>
+<tr><td>‖x[a:b] - x_orig‖₁ ≤ ε</td><td>t_i ≥ δ_i, t_i ≥ -δ_i, Σ t_i ≤ ε</td><td>Epigraph per index. Exact: the L1 ball is a polytope.</td></tr>
+<tr><td>‖x[a:b] - x_orig‖₂ ≤ ε</td><td>Not polyhedral</td><td>Needs a quadratic constraint (MIQCP) or a polyhedral over-approximation. Flag, defer.</td></tr>
+<tr><td>x_i &lt; c (strict)</td><td>x_i ≤ c (closed bound, a superset)</td><td>Sound for verified. If a counterexample sits exactly on c, re-solve with x_i ≤ c - τ to certify a strict one.</td></tr>
+<tr><td>Or(branch_1, ..., branch_m)</td><td>One binary y_b per branch, Σ y_b = 1</td><td>Branch constraints activate under their y_b via big-M or indicator constraints.</td></tr>
+<tr><td>Categorical block (free)</td><td>x_i ∈ {0,1} binary, Σ_block x_i = 1</td><td>One-hot structure. Skip binaries when an equality pins the block.</td></tr>
+<tr><td>Affine layer a = W z + b</td><td>Plain linear constraints</td><td>Exact, no binaries, no approximation.</td></tr>
+<tr><td>ReLU z = max(0, a)</td><td>One binary s per unstable neuron</td><td>See the six constraints below.</td></tr>
+</table>
+
+<h2>ReLU encoding (Tjeng et al., Section 3)</h2>
+<p>Let l ≤ a ≤ u be the pre-activation bounds from interval propagation.
+Binary s = 1 means the neuron is active: a ≥ 0 and z = a.
+s = 0 means inactive: a ≤ 0 and z = 0.</p>
+<pre><code>a ≤ u·s            # s = 0  -&gt;  a ≤ 0
+a ≥ l·(1 - s)      # s = 1  -&gt;  a ≥ 0   (l ≤ 0)
+z ≥ a
+z ≥ 0
+z ≤ a - l·(1 - s)  # s = 1  -&gt;  z = a
+z ≤ u·s            # s = 0  -&gt;  z = 0</code></pre>
+<p>Stability preprocessing: if u ≤ 0, the neuron is always off, fix s = 0, drop the binary.
+If l ≥ 0, always on, fix s = 1. Only neurons with l &lt; 0 &lt; u need a binary.</p>
+
+<h2>Decision rule for Task 1</h2>
+<p>Question: does some x' in the similarity region S_φ land outside the target box?
+Encode it directly and maximize the violation.</p>
+<pre><code>V: free variable (the violation, no lb)
+w+ / w-: one binary per box face (2 per latent dimension), Σ (w+ + w-) = 1
+
+V ≤ z_j - ub_j + M·(1 - w+_j)     # face j: above the box
+V ≤ lb_j - z_j + M·(1 - w-_j)     # face j: below the box
+objective: maximize V
+
+V* &gt; 0  -&gt; counterexample found (the solution values give x*). Report not verified.
+V* ≤ 0  -&gt; no escape exists. Report verified.
+INFEASIBLE -&gt; region empty or no face can be touched: verified.</code></pre>
+<p>Bound propagation from Stage 3 prunes most face binaries:
+if z_j can never exceed ub_j, fix w+_j = 0.</p>
+<div class="marginnote">
+Alternative: the minimum-distortion formulation (Tjeng et al.) minimizes the input norm
+needed to escape the box, then compares against ε. Same decision, different objective.
+Later lesson.
+</div>
+
+<h2>Gurobi pitfalls</h2>
+<ul>
+<li><code>addVar</code> defaults to lb = 0. Set <code>lb=-GRB.INFINITY</code> where negatives are valid, or you get a silent bug.</li>
+<li>Call <code>model.update()</code> after variable creation before referencing them in constraints.</li>
+<li>Debug with <code>model.write("model.lp")</code> and read the file.</li>
+<li>Warm start: reuse the same model when only the objective changes.</li>
+<li>Set <code>TimeLimit</code> from the spec, and <code>FeasibilityTol</code> around 1e-6 as the course suggests.</li>
+<li>Threads up to 10. Many small solves in parallel often beat one big threaded solve.</li>
+</ul>
+
+<h2>Scoring rule</h2>
+<p>A wrong <em>verified</em> costs 2.5 points. A wrong <em>not verified</em> costs nothing.
+Only report verified when the analysis has proven it.</p>
+
+<footer>
+Sources: <a href="https://arxiv.org/abs/1711.07356">Tjeng, Xiao, Tedrake (ICLR 2019)</a> ·
+<a href="https://ggndpsngh.github.io/files/DeepPoly.pdf">DeepPoly (POPL 2019)</a> ·
+<a href="https://docs.gurobi.com/projects/optimizer/en/current/reference/pythonapi.html">Gurobi Python API</a> ·
+Companion lessons: <a href="../lessons/0001-milp-encoding-layer.html">0001 The MILP Encoding Layer</a> ·
+<a href="../lessons/0002-region-compiler.html">0002 The Region Compiler</a> ·
+<a href="polytopes-and-cells.html">Polytopes and Cells</a>
+</footer>
+
+</main>
+</body>
+</html>
