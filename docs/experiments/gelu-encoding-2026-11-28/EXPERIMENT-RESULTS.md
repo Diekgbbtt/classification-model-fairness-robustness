@@ -146,6 +146,39 @@ The same pipeline and config run on the 12 ReLU specs. The budget and hull
 coefficients do not apply to ReLU layers, so this measures the shared
 machinery: exact MIP bounds, stable neuron elimination, and the face loop.
 
+### Local scaled re-run: budgets x 0.8 for 8 of 10 cores
+
+The deployment machine has 10 cores; this machine has 8. The whole
+calibration was repeated locally with every time budget multiplied by 0.8
+(per spec budget, face cap 10 to 8 s, bound cap 5 to 4 s), using the merged
+production pipeline code. Harness flag: `--time-scale 0.8`.
+
+| Experiment | Result | Total time (s) | Bound caps |
+|------------|--------|---------------|------------|
+| Final config par8_b75_h8, 21 specs | **21/21** | 57.0 | 0 |
+| Sweep best par8_b75_h8, 9 GELU specs | 9/9 | 31.2 | 0 |
+| Sweep runner-up par8_b100_h8 | 9/9 | 44.9 | 0 |
+| Sweep: budgets 150 and above | 8/9 (task1_3) | 78-242 | 0 |
+| Sweep: bucket allocation par8_h8 | 7/9 (task1_1) | 46.2 | 0 |
+| ReLU anchor par8_b100_h8, 12 specs | 12/12 | 32.5 | 0 |
+| Budget floor B=50 | 1/2 (task1_1 fails) | | 0 |
+| Budget floor B=75 | 2/2 | | 0 |
+
+**Interpretation:**
+
+- The calibration is stable under a 20 percent budget cut. Every conclusion
+  reproduces: B=75 wins, the floor is between 50 and 75, larger budgets
+  lose task1_3, bucket allocation loses task1_1.
+- The scaled totals match the original run almost exactly (57.0 s vs 57 s
+  for the final config). The winning config's slowest spec uses 12.0 s of
+  its 64 s scaled budget, so the 20 percent cut costs nothing.
+- Raw data: results/local-final-b75-h8.jsonl, results/local-sweep.jsonl,
+  results/local-relu-baseline.jsonl, results/local-budget-floor.jsonl.
+
+The same pipeline and config run on the 12 ReLU specs. The budget and hull
+coefficients do not apply to ReLU layers, so this measures the shared
+machinery: exact MIP bounds, stable neuron elimination, and the face loop.
+
 | Spec | Descriptor | Ref | Verdict | Margin | Time (s) |
 |------|------------|-----|---------|--------|----------|
 | task1_0 | relu_50 | true | verified | -9.3e-2 | 0.2 |
