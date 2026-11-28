@@ -211,6 +211,15 @@ verified margin is -3.5e-5 on the hardest true spec.
 
 ## Further Notes
 
+- Implementation note: `verify_box` takes two additive optional keyword
+  arguments beyond the agreed signature. `inputs` passes the region input
+  variables so a witness candidate can be extracted as concrete input
+  values. `confirm` is a callback that validates a candidate against the
+  strict formula and the real network before it is reported as a Witness.
+  A rejected candidate fails safe to timeout. The Verdict carries the
+  witness inputs for the caller.
+- Implementation note: the full corpus run is a pytest slow-marked E2E test.
+  Run it with `-m slow`; the default suite stays fast.
 - The test corpus was restored to the committed version on 28 Nov at 16:41.
   All calibration used the restored corpus. Earlier results that mention
   task1_5 or task1_9 as GELU specs are invalid.

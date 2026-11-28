@@ -2,15 +2,40 @@ import argparse
 import sys
 from pathlib import Path
 
+import gurobipy as gp
 import torch
 import torch.nn as nn
 import numpy as np
 
+from .encoder.network import encode_network, verify_box
+from .encoder.similarity_region.compiler import compile_region
+from .encoder.similarity_region.encoder import encode_region
 from .networks import get_network
+from .utils.point_check import formula_holds
 from .utils.task_parsing import Task, Task1, Task2, Task3, Task4, parse_testcase
 from .utils.formula_parsing import parse as parse_formula, Formula
 
 DEVICE = "cpu"
+# Verification tolerance: verified iff every Box Face margin is at most this.
+_FACE_TOL = 1e-6
+
+
+def _confirm_witness(formula, region, net, lb, ub):
+    """Witness confirmation: the point must satisfy the formula strictly and
+    push the real network output outside the Target Box."""
+
+    def confirm(x_vals):
+        x = tuple(float(v) for v in x_vals)
+        if not formula_holds(formula, x, region.x_orig):
+            return False
+        with torch.no_grad():
+            out = net(torch.tensor(x, dtype=torch.float32).unsqueeze(0)).squeeze(0)
+        out = out.numpy().astype(float)
+        lb_arr, ub_arr = np.asarray(lb, dtype=float), np.asarray(ub, dtype=float)
+        violation = np.maximum(out - ub_arr, lb_arr - out)
+        return bool(np.max(violation) > _FACE_TOL)
+
+    return confirm
 
 
 def task1(
@@ -24,22 +49,42 @@ def task1(
         weight_path=spec.network.weight_path,
         device=DEVICE,
     )
-    formula = spec.general_info.formula
-    parsed_formula = parse_formula(formula)
-    continuous_features = spec.input.continuous_features
-    categorical_features = spec.input.categorical_features
-    input_x = torch.tensor(spec.input.input, dtype=torch.float32, device=DEVICE)
+    parsed_formula = parse_formula(spec.general_info.formula)
+    region = compile_region(
+        spec.general_info.formula,
+        spec.input.input,
+        spec.input.continuous_features,
+        spec.input.categorical_features,
+    )
+    env = gp.Env(empty=True)
+    env.setParam("OutputFlag", 0)
+    env.start()
+    model = gp.Model("task1", env=env)
+    region_encoding = encode_region(region, model)
+    model.update()
+    network_encoding = encode_network(encoder, region_encoding.xp, model)
+    model.update()
+
     target = torch.tensor(spec.input.target, dtype=torch.float32, device=DEVICE)
-    target_lb, target_ub = target[:50], target[50:]
+    target_lb = target[:50].numpy().astype(float)
+    target_ub = target[50:].numpy().astype(float)
+    time_limit = float(spec.general_info.time)
 
-    # Placeholder: real verification logic goes here.
+    verdict = verify_box(
+        model,
+        network_encoding.outputs,
+        target_lb,
+        target_ub,
+        time_limit,
+        _FACE_TOL,
+        inputs=region_encoding.xp,
+        confirm=_confirm_witness(parsed_formula, region, encoder, target_lb, target_ub),
+    )
+    env.dispose()
 
-    # In particular your task is to check whether for any input x' within the perturbation
-    # bounds specified by formula, the encoded representation z' = encoder(x') is
-    # (1) within the target bounds [target_lb, target_ub] -> return true
-    # (2) not within the target bounds -> return false
-
-    return False
+    # Fail safe: only a proven verdict is verified. Witness candidates were
+    # already confirmed on the strict formula and the real network.
+    return bool(verdict.verified)
 
 
 def task2(

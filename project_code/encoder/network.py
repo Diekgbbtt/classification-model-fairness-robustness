@@ -86,13 +86,16 @@ def verify_box(
     time_limit: float,
     tol: float,
     inputs: tuple[gp.Var, ...] | None = None,
+    confirm=None,
 ) -> Verdict:
     """Prove every Box Face or return a Witness.
 
     Verified means every output coordinate stays inside the Target Box over
     the whole Similarity Region, proven with dual bounds only. An incumbent
-    past a Box Face becomes a witness candidate for the caller to confirm on
-    the real network.
+    past a Box Face becomes a witness candidate. With a confirm callback, the
+    candidate counts only if confirm accepts it; a rejected candidate means
+    the relaxation is too loose to prove the face, which fails safe to
+    timeout.
     """
     start = time.time()
     lb = [float(v) for v in lb]
@@ -162,9 +165,12 @@ def verify_box(
                 stopped += 1
                 worst = max(worst, margin_bound)
             elif margin_inc is not None and margin_inc > tol:
+                # The relaxation itself pokes past the Box Face.
                 worst = max(worst, margin_inc)
                 if inputs is not None:
-                    witness_inputs = tuple(float(v.X) for v in inputs)
+                    candidate = tuple(float(v.X) for v in inputs)
+                    if confirm is None or confirm(candidate):
+                        witness_inputs = candidate
                 break
             else:
                 worst = max(worst, margin_bound)
