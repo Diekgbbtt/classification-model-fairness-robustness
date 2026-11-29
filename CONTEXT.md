@@ -73,3 +73,25 @@ _Avoid_: Incumbent (which is a Gurobi variable assignment before we check it on 
 **Verdict**:
 The structured outcome of `verify_box`, recording `verified` (`True` or `False`), `worst_margin`, `solves_run`, `status` (`"verified"`, `"witness"`, or `"timeout"`), and any confirmed `witness`.
 _Avoid_: Raw boolean, solver status code
+
+### Solver Behaviour
+
+**Presolve Retry Guard**:
+The rule that re-solves a Box Face with `Presolve = 0` when the first solve returns `INFEASIBLE`, `INF_OR_UNBD`, or `UNBOUNDED`.
+The guard is sound because `x_orig` and its true network output stay feasible on every face, so a bad status is never a real proof.
+_Avoid_: Fallback hack, retry loop
+
+**Presolve False Alarm**:
+A wrong `INFEASIBLE` or `INF_OR_UNBD` status from the Gurobi 12.0.3 Presolve `Aggregate` pass on narrow GELU rows.
+The pass treats a `7.36e-8` parallel-cut sandwich as an equality, divides by a `3.53e-5` slope difference, and amplifies rounding error.
+_Avoid_: Real infeasibility, solver crash
+
+**Sticky Presolve Fallback**:
+A measured but unbuilt speed option that keeps `Presolve = 0` for the rest of one `verify_box` call after the first successful retry, then restores it once.
+It cuts the `task1_16` solve count from 164 to about 83 and changes no verdict.
+_Avoid_: Presolve cache, permanent disable
+
+**Verification Accuracy Trade-off**:
+The rule that a change to the decision path must keep every verdict identical, and that speed work waits until the proof path is stable.
+The sticky fallback is the current example: it is measured, documented, and deferred to a dedicated cycle.
+_Avoid_: Performance tuning, optimisation pass

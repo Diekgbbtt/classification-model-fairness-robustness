@@ -296,6 +296,46 @@ def _add_temporary_tau_rows(
 
 
 def _optimize_with_presolve_retry(model: gp.Model) -> tuple[int, int]:
+    """Solve once, then retry with ``Presolve = 0`` on a suspect status.
+
+    Why a bad status is never a real proof
+    --------------------------------------
+    ``x_orig`` and its true network output are feasible on every Box Face.
+    The region encoder checks ``x_orig`` before solving, and a face objective
+    adds no constraint.
+    So ``INFEASIBLE``, ``INF_OR_UNBD``, and ``UNBOUNDED`` cannot describe the
+    real model.
+    They are Gurobi 12.0.3 Presolve artifacts on narrow GELU rows.
+    The ``Aggregate`` pass treats a ``7.36e-8`` parallel-cut sandwich as an
+    equality, substitutes the neuron, and divides by a ``3.53e-5`` slope
+    difference.
+    That amplifies rounding error and produces a false status.
+    ``Presolve = 0`` disables aggregation and solves the original rows.
+
+    Measured cost on ``task1_16``
+    -----------------------------
+    The artifact fires on every face of this model, so the guard is the normal
+    path, not a corner case.
+    The corpus run records 82 face attempts and 82 retries, which is 164
+    solves.
+    The perturbation sweep records 446 ``task1_16`` attempts, and all 446
+    retry.
+
+    Sticky option (measured, not implemented)
+    -----------------------------------------
+    A sticky flag would keep ``Presolve = 0`` after the first successful retry
+    and restore it once at the end of ``verify_box``.
+    ``model.reset()`` preserves parameter changes, so the flag survives the
+    internal resets.
+    ``task1_16`` would then drop from 164 solves to about 83.
+    This is a speed change only, and it cannot change a verdict.
+    It stays unbuilt because the current code is already correct inside the
+    time budget, and this helper is the highest-risk function after the recent
+    state-leak and determinism fixes.
+    A dedicated cycle must show identical verdicts and a restored parameter
+    before the flag lands.
+    See ADR 0002 and the output-protocol QA report.
+    """
     model.optimize()
     solves = 1
     status = model.Status

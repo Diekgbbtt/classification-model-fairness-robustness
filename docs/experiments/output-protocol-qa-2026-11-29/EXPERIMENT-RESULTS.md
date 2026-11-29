@@ -289,6 +289,27 @@ The sampler is biased toward `x_orig`, so it does not bound the escape probabili
 5. Verdict monotonicity in box width is a strong, cheap consistency check. It would have caught an inverted comparison in the wall protocol.
 6. An independent sampler is the only check that can falsify a `verified` verdict without trusting the MILP. It found no violation, which raises confidence but does not prove soundness.
 
+### F. Public driver confirmation (21/21)
+
+The provided driver `project_code/evaluate.sh` has no task filter, so the run used a byte-identical copy of the script with a temporary `test_cases` tree that held only `task1`.
+The repository driver was not modified.
+
+```bash
+PATH="$PWD/.venv/bin:$PATH" bash "$TMP/project_code/evaluate.sh"
+```
+
+| Measurement | Result |
+|-------------|--------|
+| Specs evaluated | 21 |
+| Verdicts matching the reference label | 21 |
+| Label warnings | 0 |
+| Driver exit code | 0 |
+| Wall time | 82 seconds |
+| Regression suite after the run | 72 passed |
+
+The 13 `True` specs printed `verified`.
+The 8 `False` specs printed `not verified`.
+
 ---
 
 ## Limitations and Open Items
