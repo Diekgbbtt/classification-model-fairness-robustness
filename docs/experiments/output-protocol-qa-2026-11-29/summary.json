@@ -1,0 +1,33 @@
+{
+  "walkthroughs": {
+    "total": 16,
+    "routing_ok": 16,
+    "failed": []
+  },
+  "corpus": {
+    "total": 21,
+    "label_match": 21,
+    "mismatches": [],
+    "false_verified": [],
+    "soundness_checked": 13,
+    "soundness_violations": [],
+    "witnesses": 7,
+    "witness_violations": [],
+    "mean_seconds": 2.885,
+    "verified_count": 13
+  },
+  "sweep": {
+    "total": 50,
+    "deterministic": 50,
+    "nondeterministic": [],
+    "soundness_violations": [],
+    "witness_violations": [],
+    "invariant_violations": [],
+    "model_clean_violations": [],
+    "status_counts": {
+      "verified": 20,
+      "witness": 25,
+      "timeout": 5
+    }
+  }
+}
