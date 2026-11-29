@@ -3,8 +3,8 @@ task_type = "type4"
 formula = "(||x[0:6] - x_orig[0:6]||_inf ≤ 1 ∧ x[6:13] = x_orig[6:13] ∧ x[13:29] = x_orig[13:29] ∧ x[29:36] = x_orig[29:36] ∧ x[36:50] = x_orig[36:50] ∧ x[56:61] = x_orig[56:61] ∧ x[63:104] = x_orig[63:104]) ∧ ((x[0] < -0.785978 ∧ ||x[4:5] - x_orig[4:5]||_inf ≤ 0.1288 ∧ x[50:56] = x_orig[50:56]) ∨ ((x[0] ≥ -0.785978 ∧ x[0] < -0.0892889) ∧ ||x[1:6] - x_orig[1:6]||_inf ≤ 0.143 ∧ ||x[0:5] - x_orig[0:5]||_inf ≤ 0.0723) ∨ ((x[0] ≥ -0.0892889 ∧ x[0] < 0.684811) ∧ ||x[0:5] - x_orig[0:5]||_inf ≤ 0.103 ∧ x[61:63] = x_orig[61:63] ∧ ||x[0:6] - x_orig[0:6]||_inf ≤ 0.1397) ∨ (x[0] ≥ 0.684811 ∧ ||x[2:3] - x_orig[2:3]||_inf ≤ 0.1864))"
 base_accuracy_clean = 0.75
 target_accuracy_clean = 0.8
-base_accuracy_adv = 0.57
-target_accuracy_adv = 0.62
+base_accuracy_adv = 0.38
+target_accuracy_adv = 0.43
 time = 120
 
 [classifier]

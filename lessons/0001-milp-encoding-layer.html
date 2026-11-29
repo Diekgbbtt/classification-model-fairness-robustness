@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0001 - The MILP Encoding Layer</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+<script defer src="../assets/quiz.js"></script>
+</head>
+<body>
+<main>
+
+<p class="kicker">RTAI fairness certification · lesson 0001</p>
+<h1>The MILP Encoding Layer</h1>
+<p class="subtitle">How Task 1 turns a fairness formula into one exact optimization problem.</p>
+
+<div class="box warn">
+<h4>Mission tie-in</h4>
+<p>Task 1 asks: for a fixed individual x, does the encoder network f send <em>every</em> similar
+individual x' into the target box in latent space?
+This lesson builds the machine that answers this question with a proof, not with sampling.
+The machine is one Gurobi MILP model, assembled in four stages.</p>
+</div>
+
+<h2>Your model, checked</h2>
+
+<p>You described the encoding layer as a chain of four parts.
+That chain is correct, and it maps onto real stages one to one:</p>
+
+<table>
+<tr><th>Your words</th><th>Real stage</th></tr>
+<tr><td>"equality constraints and output property deserialization"</td><td>Spec parsing plus a region compiler: the formula string becomes an AST, then a structured constraint object</td></tr>
+<tr><td>"mapping to variables linear and binary constraints"</td><td>The model builder: continuous and binary variables, linear constraints, big-M switches</td></tr>
+<tr><td>"optimization bound constraints"</td><td>The bounds pass: every variable gets a range, and tight ranges make the solve fast</td></tr>
+<tr><td>"optimization objective"</td><td>The decision rule: maximize the box violation and read the optimum</td></tr>
+</table>
+
+<p>Three points need correction before they harden into misconceptions:</p>
+
+<div class="box bad">
+<h4>1. Both formula clauses constrain the input</h4>
+<p>The first clause and the second clause both constrain x', the perturbed input.
+Their conjunction defines the similarity region S_φ(x) = {x' : φ(x, x')}.
+The second clause is a refinement of the first, not an output property.
+The output property, which is the target box, comes from the task spec, not from the formula.</p>
+</div>
+
+<div class="box bad">
+<h4>2. DeepPoly does not identify adversarial samples</h4>
+<p>DeepPoly computes a sound over-approximation of the network output.
+It can certify, or it can come out inconclusive.
+It never finds an adversarial sample.
+Finding one requires an exact search, which is what the MILP engine does.</p>
+</div>
+
+<div class="box bad">
+<h4>3. Naming</h4>
+<p>In this project the word "encoder" is already taken: it names the neural network f that
+the data producer provides. The MILP pipeline is not a layer of f. It is the
+verification engine wrapped around f. Similarly, "decoder" collides with nothing here, but the
+classifier h is the second network, and DeepPoly is the engine that analyzes h.</p>
+</div>
+
+<h2>Part A - MILP in ten minutes</h2>
+
+<h3>A1. The three parts of every optimization problem</h3>
+<p>An optimization problem has three parts:</p>
+<ul>
+<li><strong>Variables</strong>: numbers the solver may choose. Example: the perturbed input x'<sub>7</sub>.</li>
+<li><strong>Constraints</strong>: equations and inequalities the variables must obey.
+Example: x'<sub>7</sub> ≤ x_orig<sub>7</sub> + 0.4505.</li>
+<li><strong>Objective</strong>: one number, built from the variables, that the solver pushes as low or as high as possible.</li>
+</ul>
+<p>The solver assigns values to all variables. The assignment must satisfy every constraint.
+Among all satisfying assignments, the solver finds one that makes the objective best.
+That assignment is the solution, and the objective value there is the optimum.</p>
+
+<div class="marginnote">
+MILP models do not think. They search.
+Your job as the model builder is to say exactly what counts as a solution.
+</div>
+
+<h3>A2. "Linear" is a hard restriction</h3>
+<p>Every constraint and the objective may use only sums of the form 3x + 2y ≤ 10.
+No products of two variables. No squares. No max, no min, no absolute value of a variable.
+This is a severe language. Most interesting statements break it, including |d| ≤ ε and z = max(0, a).
+The whole encoding layer exists to translate rich statements into this poor language.</p>
+
+<h3>A3. LP versus MILP</h3>
+<p>A <strong>linear program</strong> (LP) has only continuous variables.
+Its feasible set is a polytope: a solid with flat sides.
+Solving an LP is fast and reliable.</p>
+<p>A <strong>mixed-integer linear program</strong> (MILP) adds integer variables.
+In this project the integer variables are all binaries, 0 or 1.
+A binary is a switch. Switches encode decisions:
+is this ReLU neuron active, and which disjunction branch holds.
+That is the entire purpose of the "binary" in your stage two.</p>
+
+<h3>A4. How the solver thinks</h3>
+<p>The Gurobi algorithm is branch and bound. In its most primitive form:</p>
+<ol>
+<li>Drop the integrality, that is, allow binaries to take fractional values like 0.37.
+This gives the <em>LP relaxation</em>. It is fast, and its optimum is optimistic:
+at least as good as any true switch assignment.</li>
+<li>If the relaxation wants a switch at 0.37, split the world in two:
+one copy where the switch is fixed to 0, one where it is fixed to 1. Recurse.</li>
+<li>Prune any branch whose optimistic bound cannot beat the best true solution found so far.</li>
+<li>The search ends with a proof that the best solution found is the true optimum.</li>
+</ol>
+<p>The tree can grow exponentially. Tight bounds and few switches keep it small.
+That is why the bounds stage of your architecture matters as much as the constraints stage.</p>
+
+<h3>A5. The two tricks that carry this project</h3>
+<p><strong>Epigraph for absolute values.</strong>
+The statement |d| ≤ t is not linear.
+Introduce an auxiliary variable t with the two constraints t ≥ d and t ≥ -d, and use t
+in place of |d|.
+At any optimum, t equals |d| exactly, so nothing is lost or gained.
+You will reuse this pattern for every norm atom in the formulas.</p>
+<p><strong>Big-M for IF-THEN.</strong>
+A constraint a<sup>T</sup>v ≤ c that should hold only when a switch y is on becomes
+a<sup>T</sup>v ≤ c + M·(1 - y).
+When y = 1, the normal constraint applies.
+When y = 0, the huge term M·(1 - y) makes the constraint vacuous, provided M is large enough.
+A large M also weakens the LP relaxation, so always choose the smallest M that the variable
+bounds allow.</p>
+
+<div class="marginnote">
+Gurobi offers indicator constraints as syntactic sugar for big-M:
+model.addGenConstrIndicator. The repo's samples/milp_sample.py demonstrates it.
+</div>
+
+<h2>Part B - The four stages, on the real artifacts</h2>
+
+<svg class="diagram" viewBox="0 0 900 150" role="img" aria-label="Encoding layer pipeline diagram">
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 0 0 L 10 5 L 0 10 z" fill="#5c564d"></path>
+</marker>
+</defs>
+<g font-family="Georgia, serif" font-size="11.5" fill="#161513">
+<g>
+<rect x="12" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="66" y="56" text-anchor="middle" font-weight="bold">Spec</text>
+<text x="66" y="72" text-anchor="middle">formula · x_orig</text>
+<text x="66" y="87" text-anchor="middle">weights · box</text>
+</g>
+<g>
+<rect x="140" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="194" y="56" text-anchor="middle" font-weight="bold">1 Region</text>
+<text x="194" y="72" text-anchor="middle">AST → atoms</text>
+<text x="194" y="87" text-anchor="middle">bounds · switches</text>
+</g>
+<g>
+<rect x="268" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="322" y="56" text-anchor="middle" font-weight="bold">2 Variables</text>
+<text x="322" y="72" text-anchor="middle">x', δ, z, a</text>
+<text x="322" y="87" text-anchor="middle">binaries s, y, w</text>
+</g>
+<g>
+<rect x="396" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="450" y="56" text-anchor="middle" font-weight="bold">3 Constraints</text>
+<text x="450" y="72" text-anchor="middle">linear · big-M</text>
+<text x="450" y="87" text-anchor="middle">tight bounds</text>
+</g>
+<g>
+<rect x="524" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="578" y="56" text-anchor="middle" font-weight="bold">4 Objective</text>
+<text x="578" y="72" text-anchor="middle">max violation</text>
+<text x="578" y="87" text-anchor="middle">one number V</text>
+</g>
+<g>
+<rect x="652" y="34" width="108" height="66" rx="8" fill="#fffdf4" stroke="#d8d3c4"></rect>
+<text x="706" y="56" text-anchor="middle" font-weight="bold">Gurobi</text>
+<text x="706" y="72" text-anchor="middle">branch and</text>
+<text x="706" y="87" text-anchor="middle">bound search</text>
+</g>
+<g>
+<rect x="780" y="34" width="108" height="66" rx="8" fill="#edf6ec" stroke="#93c297"></rect>
+<text x="834" y="56" text-anchor="middle" font-weight="bold">Decision</text>
+<text x="834" y="72" text-anchor="middle">V* ≤ 0: verified</text>
+<text x="834" y="87" text-anchor="middle">V* &gt; 0: x*</text>
+</g>
+<g stroke="#5c564d" stroke-width="1.4" marker-end="url(#arr)">
+<line x1="120" y1="67" x2="136" y2="67"></line>
+<line x1="248" y1="67" x2="264" y2="67"></line>
+<line x1="376" y1="67" x2="392" y2="67"></line>
+<line x1="504" y1="67" x2="520" y2="67"></line>
+<line x1="632" y1="67" x2="648" y2="67"></line>
+<line x1="760" y1="67" x2="776" y2="67"></line>
+</g>
+<text x="450" y="128" text-anchor="middle" fill="#5c564d" font-size="11">
+Stages 2 to 4 assemble one gp.Model. The Stage 1 region object is shared by Tasks 1, 3 and 4.
+</text>
+</g>
+</svg>
+<p class="caption">The encoding layer pipeline. Stage 1 consumes the parsed AST from project_code/utils/formula_parsing.py.</p>
+
+<h3>Stage 0 - What you actually receive</h3>
+<p>Take <code>test_cases/task1/task1_0.toml</code> as the running example.
+After <code>parse_testcase</code>, a <code>Task1</code> object holds:</p>
+<ul>
+<li>the <strong>formula string</strong>, two clauses joined by ∧;</li>
+<li><strong>x_orig</strong>, 14 numbers (5 continuous features, then four one-hot blocks);</li>
+<li><strong>continuous_features</strong> and <strong>categorical_features</strong> index lists;</li>
+<li>the <strong>encoder weights</strong>: descriptor <code>relu_50</code>, meaning Linear(14 → 50), ReLU, Linear(50 → 50);</li>
+<li>the <strong>target</strong>: 100 numbers, where target[:50] are the box lower bounds and target[50:] the upper bounds.</li>
+</ul>
+<p>The formula parser turns the string into an AST with nodes And, Or, Cmp, NormP, Abs, Var, Float.
+Note that ‖·‖<sub>∞</sub> arrives as an <code>Abs</code> node, while ‖·‖<sub>1</sub> and ‖·‖<sub>2</sub> arrive as <code>NormP</code> nodes.</p>
+
+<h3>Stage 1 - Deserialize: AST to a region object</h3>
+<p>Walk the AST. For each atom, emit plain operations on input variables:</p>
+<table>
+<tr><th>Atom</th><th>Encoding</th></tr>
+<tr><td>x[a:b] = x_orig[a:b]</td><td>Pin the variables: set lb = ub = x_orig<sub>i</sub>. A bound is the cheapest constraint in the book.</td></tr>
+<tr><td>‖x[a:b] - x_orig‖<sub>∞</sub> ≤ ε</td><td>δ<sub>i</sub> = x'<sub>i</sub> - x_orig<sub>i</sub> with δ<sub>i</sub> ∈ [-ε, ε]. Just a box. Exact.</td></tr>
+<tr><td>‖x[a:b] - x_orig‖<sub>1</sub> ≤ ε</td><td>Auxiliary t<sub>i</sub> ≥ δ<sub>i</sub>, t<sub>i</sub> ≥ -δ<sub>i</sub>, and Σ t<sub>i</sub> ≤ ε. Exact: the L1 ball is a polytope.</td></tr>
+<tr><td>‖·‖<sub>2</sub> ≤ ε</td><td>Not polyhedral. Needs a quadratic constraint (MIQCP) or a polyhedral over-approximation. Flag it, defer it.</td></tr>
+<tr><td>x<sub>3</sub> &lt; c (strict)</td><td>Linear solvers cannot do strict. Encode the closed bound x'<sub>3</sub> ≤ c: a superset, so a verified result stays sound. If a counterexample lands exactly on c, re-solve with x'<sub>3</sub> ≤ c - τ to certify a strict one.</td></tr>
+<tr><td>Or(branch₁, ..., branch_m)</td><td>One binary y<sub>b</sub> per branch, with Σ y<sub>b</sub> = 1. Branch constraints activate only under their y<sub>b</sub>.</td></tr>
+</table>
+<p>The output is a <strong>region object</strong>: bounds per input variable, linear constraints,
+and a switch structure for the disjunctions.
+Both clauses feed this object, because the region is the intersection of the two clause sets.
+The first clause pins most variables and supplies global bounds.
+That is its stated purpose: faster MILP solving and tighter bounds.
+The second clause refines the region, and that refined region is what Task 1 must be robust on.</p>
+
+<h3>Stage 2 - Variables and constraints: the network joins the model</h3>
+<p>The verification question involves the network, so the network must live inside the MILP too:</p>
+<ul>
+<li><strong>Continuous variables</strong>: the input deltas δ, then per layer the pre-activations a and the activations z.</li>
+<li><strong>Affine layer</strong> a = W·z + b: plain linear constraints. Exact, no switches.</li>
+<li><strong>ReLU</strong> z = max(0, a): nonlinear. Give each <em>unstable</em> neuron (pre-activation bounds l &lt; 0 &lt; u) one binary s, and switch the two branches with big-M.</li>
+<li><strong>Categorical blocks</strong>: for a free one-hot block, x'<sub>i</sub> ∈ {0,1} binaries with Σ x'<sub>i</sub> = 1. When an equality pins the block, bounds only, no binaries.</li>
+<li><strong>GELU networks</strong>: the tanh-approximated GELU is smooth, not piecewise linear. Plain MILP cannot encode it exactly. It needs a sound piecewise-linear wrapper. Flag for a later lesson.</li>
+</ul>
+
+<details>
+<summary>The six ReLU constraints (click if curious)</summary>
+<p>With l ≤ a ≤ u, binary s = 1 means active (a ≥ 0, z = a), s = 0 means inactive (a ≤ 0, z = 0):</p>
+<pre><code>a ≤ u·s              # s = 0  →  a ≤ 0
+a ≥ l·(1 - s)        # s = 1  →  a ≥ 0
+z ≥ a
+z ≥ 0
+z ≤ a - l·(1 - s)    # s = 1  →  z = a
+z ≤ u·s              # s = 0  →  z = 0</code></pre>
+<p>Neurons with u ≤ 0 are always off: fix s = 0. Neurons with l ≥ 0 are always on: fix s = 1.
+Only unstable neurons cost a binary. This is the formulation of
+<a href="https://arxiv.org/abs/1711.07356">Tjeng, Xiao and Tedrake</a>, Section 3.</p>
+</details>
+
+<h3>Stage 3 - Bounds: make every M small</h3>
+<ul>
+<li>Give every variable lb and ub <em>at creation</em>. Gurobi defaults to lb = 0.
+Forgetting lb on a delta variable is a classic silent bug.</li>
+<li>Input bounds come from the first clause, and the second clause tightens them.</li>
+<li>Propagate bounds layer by layer through the affine layers with interval arithmetic.
+This yields the pre-activation range [l, u] of every ReLU neuron.</li>
+</ul>
+<p>Tight [l, u] pays three times: smaller M values, fewer unstable neurons that need binaries,
+and a smaller LP-relaxation gap. A smaller gap means the relaxation is already close to the truth,
+so the tree search has less work. This is the main lever you control against the 30 second limit.</p>
+
+<h3>Stage 4 - Objective: verification as one maximization</h3>
+<p>Task 1 is an existence question in disguise:</p>
+<p><em>Does there exist an x' in the region with f(x') outside the target box?</em></p>
+<p>Encode it directly. Add one free variable V, the violation, and one binary per box face
+(two per latent dimension): "attack this face". The solver may attack exactly one face, and V
+measures how far beyond that face the encoder output reaches:</p>
+<pre><code>V ≤ z_j - ub_j + M·(1 - w+_j)     # above face j
+V ≤ lb_j - z_j + M·(1 - w-_j)     # below face j
+Σ (w+ + w-) = 1                   # exactly one face under attack
+objective: maximize V</code></pre>
+<p>Read the optimum:</p>
+<ul>
+<li>V* &gt; 0: some x' escapes the box. The solution values of x' are a
+<strong>counterexample</strong>. Report <em>not verified</em>, with proof.</li>
+<li>V* ≤ 0: no x' escapes. Report <em>verified</em>, with proof.</li>
+<li>Status INFEASIBLE: the region is empty, or no face can even be touched.
+Report <em>verified</em>, vacuously.</li>
+</ul>
+<p>Bound propagation from Stage 3 prunes most face binaries for free:
+if z<sub>j</sub> can never exceed ub<sub>j</sub>, fix w+<sub>j</sub> = 0.</p>
+<p>This decision is exact for ReLU networks: sound and complete, up to solver tolerance
+(<code>FeasibilityTol</code> 1e-6 per the course sample) and up to the time limit.
+Respect the grading asymmetry: a wrong <em>verified</em> costs 2.5 points, a wrong
+<em>not verified</em> costs nothing. Trust only proofs.</p>
+
+<div class="marginnote">
+Why tight bounds can prove by themselves: if the LP relaxation of the full model
+already has optimum ≤ 0, the bound applies to every switch assignment, and the proof is done
+before the tree starts. This is the LP relaxation working in your favor.
+</div>
+
+<h2>Part C - Two engines, two conclusions</h2>
+
+<p>Your "decoding layer" is the second engine. The two engines answer the same shape of question
+with different guarantees:</p>
+
+<table>
+<tr><th></th><th>MILP engine (your encoding layer)</th><th>DeepPoly engine</th></tr>
+<tr><td>What it computes</td><td>The exact decision, via branch and bound</td><td>Sound over-approximated output bounds</td></tr>
+<tr><td>Can certify (prove verified)</td><td>Yes</td><td>Yes, when its bounds are tight enough</td></tr>
+<tr><td>Can find a counterexample</td><td>Yes, from the optimal solution values</td><td>No. It can only report inconclusive</td></tr>
+<tr><td>Cost</td><td>Slow, exact, exponential worst case</td><td>Fast, approximate, one pass over the layers</td></tr>
+</table>
+
+<p>How the tasks distribute the work:</p>
+<ul>
+<li><strong>Task 1</strong>: region compiler + encoder network + target box → MILP. Exact.</li>
+<li><strong>Task 2</strong>: DeepPoly on the classifier h over the latent box. If the propagated
+output bounds keep the center label, report verified. Otherwise inconclusive; optionally confirm
+with MILP.</li>
+<li><strong>Task 3</strong>: the same region compiler. Either one exact MILP over the composed
+network h∘f, or a decomposition: compute the exact latent box of f over the region, then run
+DeepPoly on h over that box, and fall back to the exact MILP when DeepPoly is inconclusive.</li>
+<li><strong>Task 4</strong>: the same verifiers inside a training loop. Later lesson.</li>
+</ul>
+
+<p>DeepPoly propagates a convex relaxation (interval bounds plus linear forms) layer by layer
+through the network, and tightens ReLU with its own bounds.
+For the details, the primary source is
+<a href="https://ggndpsngh.github.io/files/DeepPoly.pdf">Singh et al., POPL 2019</a>.
+That is lesson 0002.</p>
+
+<h2>Practice</h2>
+
+<div class="quiz">
+<p class="quiz-q">In a MILP model, a variable is ...</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="Constants come from the spec. The solver does not choose them.">a known constant from the spec</button>
+<button data-correct="true" data-why="The solver assigns values to variables under the constraints, optimizing the objective.">an unknown value the solver chooses</button>
+<button data-correct="false" data-why="Rules live in the constraints. Variables are the unknowns the rules talk about.">a rule that constraints must obey</button>
+<button data-correct="false" data-why="That is the objective value, which is computed from the variables.">the score the objective reports</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">Why does a ReLU neuron need a binary variable in the MILP?</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="Weights are constants, fixed from the checkpoint. Their sign is irrelevant here.">its weight can be negative</button>
+<button data-correct="false" data-why="Negative inputs are fine: the switch handles which branch applies. Not the reason.">its input can be negative</button>
+<button data-correct="true" data-why="z = max(0, a) is not linear. The binary splits the kink into two linear cases.">its output is not linear</button>
+<button data-correct="false" data-why="Biases are constants too. Nothing about a bias forces a switch.">its bias can be negative</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">The solver maximizes box violation and returns a positive optimum. Conclusion?</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="Positive optimum means some x' escapes the box. Nothing was verified.">the property is verified</button>
+<button data-correct="true" data-why="The optimal solution values of x' are the counterexample. Report not verified.">a counterexample was found</button>
+<button data-correct="false" data-why="Infeasible status, not a positive optimum, points at an empty region.">the model is infeasible</button>
+<button data-correct="false" data-why="A timeout yields no proven optimum at all, not a positive one.">the solver hit timeout</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<div class="quiz">
+<p class="quiz-q">What does DeepPoly compute for a network on a box?</p>
+<div class="quiz-opts">
+<button data-correct="false" data-why="Exact ranges are what MILP gives. DeepPoly never promises exactness.">exact output range bounds</button>
+<button data-correct="true" data-why="It over-approximates: every true output lies inside its bounds, but not vice versa.">sound over-approximated output bounds</button>
+<button data-correct="false" data-why="Integer bounds are a MILP concept. DeepPoly has no integer variables.">tight integer variable bounds</button>
+<button data-correct="false" data-why="Finding adversarial inputs needs exact search. DeepPoly cannot do it.">true adversarial input samples</button>
+</div>
+<p class="quiz-feedback"></p>
+</div>
+
+<h2>Sources and next steps</h2>
+
+<ul>
+<li><strong>Primary source</strong>:
+<a href="https://arxiv.org/abs/1711.07356">Evaluating Robustness of Neural Networks with Mixed Integer Programming</a>,
+Tjeng, Xiao, Tedrake, ICLR 2019. Read Section 3 for the ReLU formulation used above.</li>
+<li>Formula syntax and the six levels:
+<a href="../../samples/formula_specifications.md">samples/formula_specifications.md</a>.</li>
+<li>Gurobi API walkthrough: <a href="../../samples/milp_sample.py">samples/milp_sample.py</a>.</li>
+<li>Quick lookup while coding:
+<a href="../reference/milp-cheatsheet.html">MILP Encoding Cheat Sheet</a>.</li>
+<li>Geometry vocabulary: <a href="../reference/polytopes-and-cells.html">Polytopes and Cells</a>.</li>
+<li>The logic behind the formula language:
+<a href="https://files.sri.inf.ethz.ch/website/papers/icml19-dl2.pdf">DL2, Fischer et al., ICML 2019</a>.</li>
+</ul>
+
+<p><strong>Next lesson (0002)</strong>: <a href="0002-region-compiler.html">the region compiler</a> walks this AST into bounds, epigraphs and switch structure.</p>
+
+<footer>
+This is a teaching workspace. Ask me, your teacher, anything that stayed unclear:
+in the chat, at any time, with any level of primitive detail.
+Created 2026-11-11.
+</footer>
+
+</main>
+</body>
+</html>

@@ -2,20 +2,62 @@ import argparse
 import sys
 from pathlib import Path
 
+import gurobipy as gp
 import torch
 import torch.nn as nn
 import numpy as np
 
+from .encoder.network import encode_network
+from .encoder.output.protocol import TargetBox, Verdict, verify_box
+from .encoder.similarity_region.compiler import compile_region
+from .encoder.similarity_region.encoder import encode_region
+from .encoder.similarity_region.region import SimilarityRegion
 from .networks import get_network
+from .utils.point_check import formula_holds
 from .utils.task_parsing import Task, Task1, Task2, Task3, Task4, parse_testcase
 from .utils.formula_parsing import parse as parse_formula, Formula
 
 DEVICE = "cpu"
+# Verification tolerance: verified iff every Box Face margin is at most this.
+_FACE_TOL = 1e-6
 
 
-def task1(
+def _make_forward_fn(net: nn.Module):
+    def forward_fn(x_vals: tuple[float, ...]) -> tuple[float, ...]:
+        with torch.no_grad():
+            out = net(torch.tensor(x_vals, dtype=torch.float32).unsqueeze(0)).squeeze(0)
+        return tuple(float(v) for v in out.numpy())
+
+    return forward_fn
+
+
+def _confirm_witness(formula, region, net, lb, ub):
+    """Witness confirmation: the point must satisfy the formula strictly and
+    push the real network output outside the Target Box."""
+
+    def confirm(x_vals):
+        x = tuple(float(v) for v in x_vals)
+        if not formula_holds(formula, x, region.x_orig):
+            return False
+        with torch.no_grad():
+            out = net(torch.tensor(x, dtype=torch.float32).unsqueeze(0)).squeeze(0)
+        out = out.numpy().astype(float)
+        lb_arr, ub_arr = np.asarray(lb, dtype=float), np.asarray(ub, dtype=float)
+        violation = np.maximum(out - ub_arr, lb_arr - out)
+        return bool(np.max(violation) > _FACE_TOL)
+
+    return confirm
+
+
+def task1_verdict(
     spec: Task1,
-) -> bool:
+) -> tuple[Verdict, SimilarityRegion, nn.Module]:
+    """Run the full Task 1 pipeline and return the verdict plus its context.
+
+    ``task1`` keeps the public boolean contract. This helper exists so tests and
+    the QA harness can inspect the margin, solve count, status, and witness of
+    the same run instead of only the final boolean.
+    """
     in_dim = spec.input.total_num_features
     encoder = get_network(
         spec.network.descriptor,
@@ -24,22 +66,51 @@ def task1(
         weight_path=spec.network.weight_path,
         device=DEVICE,
     )
-    formula = spec.general_info.formula
-    parsed_formula = parse_formula(formula)
-    continuous_features = spec.input.continuous_features
-    categorical_features = spec.input.categorical_features
-    input_x = torch.tensor(spec.input.input, dtype=torch.float32, device=DEVICE)
-    target = torch.tensor(spec.input.target, dtype=torch.float32, device=DEVICE)
-    target_lb, target_ub = target[:50], target[50:]
+    parsed_formula = parse_formula(spec.general_info.formula)
+    region = compile_region(
+        spec.general_info.formula,
+        spec.input.input,
+        spec.input.continuous_features,
+        spec.input.categorical_features,
+    )
+    target_box = TargetBox.from_flat(spec.input.target)
+    env = gp.Env(empty=True)
+    env.setParam("OutputFlag", 0)
+    env.start()
+    model = gp.Model("task1", env=env)
+    try:
+        region_encoding = encode_region(region, model)
+        model.update()
+        network_encoding = encode_network(encoder, region_encoding.xp, model)
+        model.update()
 
-    # Placeholder: real verification logic goes here.
+        verdict = verify_box(
+            model,
+            network_encoding.outputs,
+            target_box.lb,
+            target_box.ub,
+            float(spec.general_info.time),
+            _FACE_TOL,
+            inputs=region_encoding.xp,
+            confirm=_confirm_witness(
+                parsed_formula, region, encoder, target_box.lb, target_box.ub
+            ),
+            region=region,
+            region_encoding=region_encoding,
+            forward_fn=_make_forward_fn(encoder),
+        )
+    finally:
+        env.dispose()
+    return verdict, region, encoder
 
-    # In particular your task is to check whether for any input x' within the perturbation
-    # bounds specified by formula, the encoded representation z' = encoder(x') is
-    # (1) within the target bounds [target_lb, target_ub] -> return true
-    # (2) not within the target bounds -> return false
 
-    return False
+def task1(
+    spec: Task1,
+) -> bool:
+    verdict, _region, _encoder = task1_verdict(spec)
+    # Fail safe: only a proven verdict is verified. Witness candidates were
+    # already confirmed on the strict formula and the real network.
+    return bool(verdict.verified)
 
 
 def task2(

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference - Region Design</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+<main>
+
+<p class="kicker">RTAI fairness certification · reference · v2, 2026-11-12</p>
+<h1>Region Design</h1>
+<p class="subtitle">The typed surface of the similarity region: clauses, guards, views, names, invariants, and the adversarial findings report.</p>
+
+<h2>Integrated decisions</h2>
+<ol>
+<li><strong>Guard ids are integers</strong>, unique across the whole SimilarityRegion. Gurobi names are a systematic, regex-parseable debug surface on top, never the identity.</li>
+<li><strong>Names convey the in/equality shape</strong>: kind, comparison, threshold, and guard path, so the logging wrapper around execution can print a row name and read the constraint back.</li>
+<li><strong>SimilarityRegion does not store which features are continuous.</strong> The compiler and the spec own that knowledge. SimilarityRegion stores only structure.</li>
+<li><strong>Invariants are construction-time primitives of the type</strong>, enforced by <code>__post_init__</code> on frozen dataclasses. Repo constraint: stdlib only, so pydantic is out; the mechanism changes, the invariant list does not. A separate validator module is not wanted. Duties that a type cannot carry stay explicitly in the builder: finite M, status protocol, the x_orig self-check.</li>
+<li><strong>Nested Or is designed now</strong>: guards stack into conjunction tuples, groups get a parent. The task corpora contain no nesting, but the type supports it from day one.</li>
+</ol>
+
+<h2>Verified corpus facts</h2>
+<ul>
+<li>task1: 8 of 21 specs contain a disjunction, all flat, 2 to 3 branches. 3 specs contain strict atoms. 2 specs contain L1 atoms. No nesting. No <code>!=</code>.</li>
+<li>task3: flat Or groups with up to 4 branches. Branches can be bare atoms without parentheses (task3_7). No nesting. L2 atoms live in task3_5 (6 indices, epsilon 2.79316) and task3_6 (2 indices, epsilon 0.00362877).</li>
+<li>Consequence: nesting is currently unused, and L2 support is required, not optional.</li>
+<li>Repo evidence for solver claims: <code>samples/milp_sample.py</code> documents default variable bounds 0 to ∞ and demonstrates <code>addGenConstrIndicator</code>. Gurobi also offers <code>addGenConstrAbs</code> as sugar; this design uses plain linear rows instead, which stay fully controllable.</li>
+</ul>
+
+<h2>Type surface v2</h2>
+
+<pre><code>import math
+from dataclasses import dataclass
+
+GuardId = int                          # unique across the whole SimilarityRegion
+
+@dataclass(frozen=True)
+class BoundClause:
+    index: int                         # 0 &lt;= index &lt; n, checked by SimilarityRegion
+    lb: float | None
+    ub: float | None
+    guards: tuple[GuardId, ...] = ()   # conjunction, outermost first; () = global
+    closed_strict: bool = False        # row came from a strict-atom closure
+
+    def __post_init__(self):
+        """Leaf invariants: finite floats, lb &lt;= ub, guards is a tuple of int."""
+
+@dataclass(frozen=True)
+class NormBudget:
+    indices: tuple[int, ...]           # nonempty, all in range
+    epsilon: float
+    p: float                           # 1.0 exact rows; 2.0 needs the L2 decision
+    guards: tuple[GuardId, ...] = ()
+
+@dataclass(frozen=True)
+class DisjunctionBranches:
+    guards: tuple[GuardId, ...]        # one binary per branch
+    parent: GuardId | None = None      # None: top-level Or
+
+@dataclass(frozen=True)
+class SimilarityRegion:
+    n: int
+    x_orig: tuple[float, ...]
+    categorical_blocks: tuple[tuple[int, ...], ...]
+    bound_clauses: tuple[BoundClause, ...]
+    norm_budgets: tuple[NormBudget, ...]
+    branch_groups: tuple[DisjunctionBranches, ...] = ()
+
+    def __post_init__(self):
+        """Cross-object invariants only; the leaf types already validated themselves."""
+
+    def global_bounds(self) -&gt; tuple[tuple[float | None, float | None], ...]: ...
+    def scope_bounds(self, path: tuple[GuardId, ...]) -&gt; tuple[tuple[float | None, float | None], ...]: ...
+    def scope_budgets(self, path: tuple[GuardId, ...]) -&gt; tuple[NormBudget, ...]: ...
+    def path_to(self, g: GuardId) -&gt; tuple[GuardId, ...]: ...
+    def free_categorical_blocks(self) -&gt; tuple[tuple[int, ...], ...]: ...</code></pre>
+
+<h3>Semantics</h3>
+<ul>
+<li>A clause is <strong>active</strong> exactly when every guard in its tuple is 1. Empty tuple: always active.</li>
+<li>A group enforces Σ guards == 1 when top-level, and Σ guards == y_parent when nested. When the parent is 0, all child guards are 0, so the whole subtree goes inactive.</li>
+<li>Overlapping branches are normal. A point satisfying several branches is feasible by activating one guard; the union survives exactly.</li>
+<li>Empty scopes are representable (contradictory clauses give lb &gt; ub after intersection). They make the model infeasible: vacuously verified. See finding R4 for why this must be distinguished from a bug.</li>
+</ul>
+
+<h3>Invariants enforced at construction</h3>
+<ol>
+<li>Indices in range; budget index tuples nonempty.</li>
+<li>All floats finite (no NaN, no inf). Thresholds come from parsed literals, so this holds by construction and is guarded anyway.</li>
+<li>lb ≤ ub whenever both are present on one clause.</li>
+<li>Guard ids unique across all groups; every clause and budget guard exists; parents reference guards of other groups; parent chains terminate (no cycles).</li>
+<li>Guard tuples are root-to-node chains: the first guard sits in a top-level group, and each next guard's group has the previous guard as parent.</li>
+<li>Categorical blocks are disjoint and in range.</li>
+</ol>
+<p><em>Not</em> enforced by the type, and deliberately owned elsewhere: scope non-emptiness, M finiteness, continuous-only slices for norms (compiler duty), strictness cleanup (protocol duty).</p>
+
+<h2>Naming grammar</h2>
+
+<p>Variables and rows carry grammar-encoded names. The regex holds:
+<code>^(bnd|pin|epi|l1|grp|aff|relu|face)_[a-z0-9.]+(_[a-z0-9.]+)*(_g\d+)*$</code>.
+A name reads left to right: kind, subject, comparison, threshold, guard path.</p>
+
+<table>
+<tr><th>Element</th><th>Pattern</th><th>Example</th></tr>
+<tr><td>perturbed input variable</td><td><code>xp_&lt;i&gt;</code></td><td><code>xp_0</code></td></tr>
+<tr><td>bound clause row</td><td><code>bnd_i&lt;i&gt;_&lt;op&gt;_&lt;threshold&gt;[_cl|_tau][_g..]</code></td><td><code>bnd_i0_le_1.0187_g1</code>, <code>bnd_i0_le_1.0187_cl_g1</code>, <code>bnd_i0_le_1.0187_tau_g1</code></td></tr>
+<tr><td>guarded pin row</td><td><code>pin_i&lt;i&gt;_eq_&lt;value&gt;[_g..]</code></td><td><code>pin_i5_eq_1_g2</code></td></tr>
+<tr><td>L1 epigraph rows</td><td><code>epi_k&lt;k&gt;_i&lt;i&gt;_pos|neg[_g..]</code></td><td><code>epi_k1_i2_pos_g1</code></td></tr>
+<tr><td>L1 budget row</td><td><code>l1_k&lt;k&gt;_le_&lt;eps&gt;[_g..]</code></td><td><code>l1_k1_le_0.4_g1</code></td></tr>
+<tr><td>L2 normalized delta and epigraph variables</td><td><code>u_&lt;k&gt;_&lt;i&gt;</code>, <code>s_&lt;k&gt;_&lt;i&gt;</code></td><td><code>u_1_3</code>, <code>s_1_3</code></td></tr>
+<tr><td>L2 link, tangent, and budget rows</td><td><code>l2_k&lt;k&gt;_eq_i&lt;i&gt;[_g..]</code>, <code>l2_k&lt;k&gt;_tan_i&lt;i&gt;_b&lt;j&gt;[_g..]</code>, <code>l2_k&lt;k&gt;_le_&lt;eps&gt;[_g..]</code></td><td><code>l2_k1_tan_i0_b32</code>, <code>l2_k1_le_2.79316</code></td></tr>
+<tr><td>group sum row</td><td><code>grp_&lt;g&gt;_sum1[_g&lt;parent&gt;]</code></td><td><code>grp_2_sum1</code>, nested: <code>grp_2_sum1_g1</code></td></tr>
+<tr><td>guard binary</td><td><code>y_&lt;gid&gt;</code></td><td><code>y_3</code></td></tr>
+<tr><td>L1 auxiliary</td><td><code>t_&lt;k&gt;_&lt;i&gt;</code></td><td><code>t_1_2</code></td></tr>
+<tr><td>layer pre-activation, activation, ReLU switch</td><td><code>a_l&lt;l&gt;_n&lt;i&gt;</code>, <code>z_l&lt;l&gt;_n&lt;i&gt;</code>, <code>s_l&lt;l&gt;_n&lt;i&gt;</code></td><td><code>s_l1_n7</code></td></tr>
+<tr><td>violation, face binaries</td><td><code>v</code>, <code>wup_&lt;j&gt;</code>, <code>wdn_&lt;j&gt;</code></td><td><code>wup_7</code></td></tr>
+</table>
+
+<p>Ops: <code>le, ge, eq</code>, plus <code>ltcl / gtcl</code> for closed strict bounds and <code>lttau / gttau</code> for margin re-solve rows. Thresholds use <code>%.6g</code> formatting. Name collisions get a <code>#k</code> counter suffix. Log before <code>optimize()</code>: presolve may drop rows internally, and the original model is the one whose names you want.</p>
+
+<h2>Views (accessibility interfaces)</h2>
+
+<pre><code>def global_bounds(r) -&gt; tuple[Bounds, ...]
+    # intersect clauses with guards == ()
+
+def scope_bounds(r, path: tuple[GuardId, ...]) -&gt; tuple[Bounds, ...]
+    # global intersection, then all clauses with set(guards) &lt;= set(path)
+
+def scope_budgets(r, path) -&gt; tuple[NormBudget, ...]
+
+def path_to(r, g: GuardId) -&gt; tuple[GuardId, ...]
+    # root-to-g chain, from the group tree
+
+def free_categorical_blocks(r) -&gt; tuple[tuple[int, ...], ...]</code></pre>
+
+<div class="box warn">
+<h4>The scope rule</h4>
+<p>Intersect clauses only within one scope: all unguarded clauses, plus at most the clauses of one
+root-to-node path. Never intersect clauses from sibling scopes. The union across sibling scopes
+happens in the solver through the guards, never in a view. The view module exposes exactly these
+functions and nothing more, so the wrong move is unexpressible.</p>
+</div>
+
+<h3>The M rule</h3>
+<p>For a guarded clause c on feature i with guards (a1..ak), the big-M of each guard term is
+computed against the scope of the prefix <code>(a1..a_{k-1})</code>, not against the global bounds:</p>
+<pre><code>M_i = max(0, scope_bounds(prefix).side - c.side)</code></pre>
+<p>When guard a_k drops to 0, the row must be vacuous for every point reachable under the prefix
+scope, and the prefix bound is exactly the widest such range. Top-level clauses get the global
+bound as their prefix bound. If any prefix bound is infinite, the builder refuses to build:
+see finding R8.</p>
+
+<h3>L2 budget: strictly MILP outer approximation</h3>
+<p>The Euclidean ball is not a polyhedron, and a quadratic row would turn the model into an MIQCP,
+which the project forbids. The builder therefore normalizes the ball and outer-approximates it
+with tangent halfspaces. For budget k with indices I, epsilon &gt; 0, and x0 = x_orig:</p>
+<pre><code>u_i = (xp_i - x0_i) / epsilon          for i in I        # link row, exact
+s_i &gt;= 2 b u_i - b^2                    for b in grid     # tangent rows
+sum_i s_i &lt;= 1                          # budget row (plus big-M guard terms)</code></pre>
+<p>The grid holds 2*K+1 points of <code>[-1, 1]</code> with K = 64 segments (module constant
+<code>_L2_SEGMENTS</code>). Geometry: each tangent underestimates u^2 by (u - b)^2, so the accepted
+set is <code>{u : sum_i p_i(u_i) &lt;= 1}</code> with
+<code>p_i(u) = u^2 - dist(u, grid)^2</code> inside the box. The accepted set is a superset of the
+true ball, and inside the unit box its radial inflation stays below
+<code>n / (2 K^2)</code>, under 0.1% for the corpus dimensions. Axis directions hit grid points, so
+<code>|u_i| = 1</code> is exact. epsilon = 0 emits no row: the compiler's implied coordinate
+clauses already pin every index to x_orig. Guarded budgets reuse the M rule: the prefix-scope
+maximum of <code>sum s_i</code> is the sum of per-coordinate maxima, and every coordinate maximum
+sits at a box endpoint because p_i is convex.</p>
+<div class="box warn">
+<h4>Why outer, never inner</h4>
+<p>A verified verdict must be sound for every individual the specification allows. An inner
+polyhedral approximation could certify a set that excludes valid individuals, which is unsound.
+The tangent approximation only ever adds points outside the ball, so a verified verdict remains
+sound, and the extra points cost at most a 0.1% loss of tightness.</p>
+</div>
+
+<h2>Builder contract (duties outside the type)</h2>
+<ul>
+<li><strong>x_orig self-check before solving</strong>: the reference individual satisfies φ, so it must
+satisfy the compiled region: global bounds, and at least one full scope path per group. If the
+check fails, the compiler has a bug, not the formula.</li>
+<li><strong>Finite M assertion</strong> for every guarded clause, via the M rule.</li>
+<li><strong>Auxiliary bounds</strong>: each L1 auxiliary t gets ub = width of its feature at the active
+scope, so rows stay bounded and tight. Each L2 epigraph auxiliary s gets ub = the tangent maximum
+over its feature's global box, again exact because p_i is convex.</li>
+<li><strong>Status protocol</strong>:</li>
+</ul>
+
+<table>
+<tr><th>Solver status</th><th>Incumbent x*</th><th>Action</th></tr>
+<tr><td>OPTIMAL, V* ≤ 0</td><td>yes (inside box)</td><td>report verified, with proof</td></tr>
+<tr><td>OPTIMAL, V* &gt; 0</td><td>yes</td><td>validate x* against the original formula; margin re-solve if it touches a closed strict bound; then report not verified</td></tr>
+<tr><td>INFEASIBLE</td><td>none</td><td>x_orig self-check passed earlier: report verified (empty scope or untouchable box)</td></tr>
+<tr><td>TIME_LIMIT, incumbent exists</td><td>yes</td><td>validate; report not verified</td></tr>
+<tr><td>TIME_LIMIT, no incumbent</td><td>none</td><td>report not verified (score-safe), log inconclusive</td></tr>
+<tr><td>UNBOUNDED or numeric failure</td><td>any</td><td>never report verified; fix M and auxiliary bounds first</td></tr>
+</table>
+
+<h2>Alternatives considered</h2>
+<table>
+<tr><th>Question</th><th>Options</th><th>Choice and reason</th></tr>
+<tr><td>Where do guarded bounds live?</td><td>(a) flat global list + overlay dicts; (b) atomic clauses with a guards field; (c) dict keyed by guard</td><td>(b). Atoms stay uniform, views derive everything, nothing is stored twice. (c) survives only as a derived lookup index.</td></tr>
+<tr><td>How does nesting activate clauses?</td><td>(a) product binary p = y1 ∧ y2; (b) stacked M terms, one per guard; (c) DNF flattening</td><td>(b). No extra binaries, exact semantics, slightly looser relaxation. (a) stays an optimization if nesting ever becomes hot. (c) blows up exponentially.</td></tr>
+<tr><td>Group activation: Σ = 1 or Σ ≥ 1?</td><td>both</td><td>Σ = 1. Both are exact for the union; Σ = 1 caps the fractional sum and tightens the relaxation. Corrects an earlier claim that Σ ≥ 1 was unsound: it is sound, just weaker.</td></tr>
+<tr><td>Where do invariants live?</td><td>(a) separate validator; (b) factory classmethods; (c) frozen dataclass <code>__post_init__</code> on the type</td><td>(c), per decision 4. Stdlib only; the type refuses invalid states at construction.</td></tr>
+<tr><td>What do views expose?</td><td>(a) raw clause list; (b) only scope views</td><td>(b). Cross-guard intersection becomes unexpressible (finding R1).</td></tr>
+<tr><td>Naming</td><td>(a) opaque ids; (b) free-form labels; (c) grammar names</td><td>(c). Debug logs read back as constraints; ids stay canonical.</td></tr>
+</table>
+
+<h2>Adversarial findings report</h2>
+
+<p>Scales. Likelihood: Low &lt; 10%, Medium 10 to 50%, High &gt; 50% or structural. Severity:
+Critical = wrong verdict or meaningless model; High = wrong verdict in specific cases;
+Medium = wasted work or fragile; Low = hygiene. Every row was tested against the verified
+corpus facts and the solver execution modes above.</p>
+
+<table>
+<tr><th>#</th><th>Finding</th><th>Likelihood</th><th>Severity</th><th>Mitigation</th><th>Owner</th></tr>
+<tr><td>R1</td><td>Cross-guard intersection in a derived view (degenerate box, region amputated)</td><td>Medium</td><td>Critical</td><td>Only scope views exposed; no all-clause intersection exists</td><td>views</td></tr>
+<tr><td>R2</td><td>Guard id reused across groups; clauses activate in the wrong branch</td><td>Medium without invariant</td><td>Critical</td><td>Uniqueness invariant at construction</td><td>type</td></tr>
+<tr><td>R3</td><td>Walk drops an ancestor guard; guards tuple is not a root-to-node chain</td><td>Low</td><td>High</td><td>Chain invariant; walk threads the full path</td><td>type + compiler</td></tr>
+<tr><td>R4</td><td>Empty scope conflated with an encoding bug, or a bug misread as an empty region</td><td>Low</td><td>High</td><td>x_orig self-check before solving; assert membership per group</td><td>builder</td></tr>
+<tr><td>R5</td><td>Verified claimed while V* sits inside the tolerance window (0 &lt; V* ≤ FeasibilityTol)</td><td>Medium</td><td>High</td><td>Tightened re-solve for near-zero optima; log residual risk; course tolerance 1e-6</td><td>protocol</td></tr>
+<tr><td>R6</td><td>Time-limit status mishandled; verified claimed without proof</td><td>Medium</td><td>High</td><td>Status protocol: only OPTIMAL and INFEASIBLE may yield verified</td><td>protocol</td></tr>
+<tr><td>R7</td><td>Counterexample lands exactly on a closed strict bound</td><td>Low (measure zero)</td><td>Medium</td><td>Margin re-solve (<code>tau</code> rows) before claiming a counterexample</td><td>protocol</td></tr>
+<tr><td>R8</td><td>Infinite M: a guarded clause sits on a feature with unbounded prefix scope</td><td>Low (corpus bounded)</td><td>Critical</td><td>Finite-M assertion from the M rule; refuse to build</td><td>builder</td></tr>
+<tr><td>R9</td><td>M computed against global bounds instead of the parent prefix scope (too small once nesting exists)</td><td>Low</td><td>Critical</td><td>M rule uses the prefix scope</td><td>builder</td></tr>
+<tr><td>R10</td><td>Fractional guards activate several branches partially; relaxation is a convex superset with cross-branch mixtures</td><td>High (structural, always)</td><td>Low</td><td>Sound by construction; Σ = 1, tight M, Stage 3 bound propagation</td><td>builder</td></tr>
+<tr><td>R11</td><td>L1 auxiliary t left without an upper bound</td><td>Medium</td><td>Medium</td><td>t ub = scope width of its feature</td><td>builder</td></tr>
+<tr><td>R12</td><td>Threshold rounding collides two distinct names</td><td>Low</td><td>Low</td><td>%.6g plus #k counter suffix</td><td>naming</td></tr>
+<tr><td>R13</td><td>Degenerate structures: single-branch groups, empty-index budgets, duplicate clauses, bare-atom branches</td><td>Medium</td><td>Low</td><td>Compiler normalization: fuse, dedupe, drop trivial budgets; parser already accepts bare atoms</td><td>compiler</td></tr>
+<tr><td>R14</td><td>L2 budget silently dropped, or encoded as a quadratic row (MIQCP, forbidden)</td><td>Medium</td><td>Critical</td><td>SimilarityRegion carries p = 2; builder emits the tangent outer approximation with linear rows only, and tests assert <code>NumQConstrs == 0</code> and <code>NumGenConstrs == 0</code></td><td>builder</td></tr>
+</table>
+
+<h3>The three that matter most</h3>
+<ul>
+<li><strong>R1 + R2</strong> attack soundness silently: no error, wrong region, wrong verdict. The type and the view module kill both at birth.</li>
+<li><strong>R5 + R6</strong> attack the scoring rule: a wrong verified costs 2.5 points. The status protocol is the defence.</li>
+<li><strong>R14</strong> is not hypothetical: the corpus contains L2 specs (task3_5, task3_6). The MILP-only tangent approximation is on the critical path, not a deferred nice-to-have.</li>
+</ul>
+
+<footer>
+Companion pages: <a href="milp-cheatsheet.html">MILP Encoding Cheat Sheet</a> ·
+<a href="polytopes-and-cells.html">Polytopes and Cells</a> ·
+Lessons: <a href="../lessons/0001-milp-encoding-layer.html">0001</a> ·
+<a href="../lessons/0002-region-compiler.html">0002</a>
+</footer>
+
+</main>
+</body>
+</html>
