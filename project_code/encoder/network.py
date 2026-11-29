@@ -54,155 +54,19 @@ GELU_MIN_X = -0.7524614220710162
 GELU_MIN = -0.17004075057125406
 
 
+from project_code.encoder.output.protocol import (
+    FACE_CAP_S,
+    WITNESS_STOP_WINDOW as WITNESS_WINDOW,
+    Verdict,
+    verify_box,
+)
+
+
 @dataclass(frozen=True)
 class NetworkEncoding:
     """The encoded network: one output variable per Encoder Network output."""
 
     outputs: tuple[gp.Var, ...]
-
-
-@dataclass(frozen=True)
-class Verdict:
-    """The outcome of the Box Face protocol for one Target Box."""
-
-    verified: bool
-    worst_margin: float
-    solves_run: int
-    status: str
-    witness_inputs: tuple[float, ...] | None = None
-
-
-# Per face solver time cap. Keeps one hard face from consuming the budget.
-FACE_CAP_S = 10.0
-# Witness window: an incumbent this far past the Box Face proves violation.
-WITNESS_WINDOW = 1e-5
-
-
-def verify_box(
-    model: gp.Model,
-    outputs: tuple[gp.Var, ...],
-    lb,
-    ub,
-    time_limit: float,
-    tol: float,
-    inputs: tuple[gp.Var, ...] | None = None,
-    confirm=None,
-) -> Verdict:
-    """Prove every Box Face or return a Witness.
-
-    Verified means every output coordinate stays inside the Target Box over
-    the whole Similarity Region, proven with dual bounds only. An incumbent
-    past a Box Face becomes a witness candidate. With a confirm callback, the
-    candidate counts only if confirm accepts it; a rejected candidate means
-    the relaxation is too loose to prove the face, which fails safe to
-    timeout.
-    """
-    start = time.time()
-    lb = [float(v) for v in lb]
-    ub = [float(v) for v in ub]
-    worst = -math.inf
-    solves = 0
-    stopped = 0
-    capped = False
-    witness_inputs = None
-
-    for j in range(len(outputs)):
-        for sense, rhs in ((GRB.MAXIMIZE, ub[j]), (GRB.MINIMIZE, lb[j])):
-            remaining = time_limit - (time.time() - start)
-            if remaining <= 0.0:
-                capped = True
-                break
-            model.setObjective(outputs[j], sense)
-            model.Params.TimeLimit = min(FACE_CAP_S, remaining)
-            # Two-sided stops: prove the face as soon as the dual bound
-            # crosses the wall; leave a small window for a real witness.
-            if sense == GRB.MAXIMIZE:
-                model.Params.BestBdStop = rhs + tol
-                model.Params.BestObjStop = rhs + tol + WITNESS_WINDOW
-            else:
-                model.Params.BestBdStop = rhs - tol
-                model.Params.BestObjStop = rhs - tol - WITNESS_WINDOW
-            model.optimize()
-            solves += 1
-            status = model.Status
-            if status in (GRB.INF_OR_UNBD, GRB.UNBOUNDED, GRB.INFEASIBLE):
-                # Presolve numerics can fake these on valid models. The
-                # encoding is a verified superset of the true network, so a
-                # second opinion without presolve is required. Reset first:
-                # re-optimizing on polluted solver state can itself return a
-                # wrong answer.
-                model.reset()
-                model.Params.Presolve = 0
-                model.optimize()
-                model.Params.Presolve = -1
-                status = model.Status
-                if status in (GRB.INF_OR_UNBD, GRB.UNBOUNDED, GRB.INFEASIBLE):
-                    # Genuine infeasibility: the encoding is broken or the
-                    # region is empty. Fail safe to not verified.
-                    return Verdict(
-                        verified=False,
-                        worst_margin=math.inf,
-                        solves_run=solves,
-                        status="error",
-                    )
-            if status not in (GRB.OPTIMAL, GRB.USER_OBJ_LIMIT, GRB.TIME_LIMIT):
-                return Verdict(
-                    verified=False,
-                    worst_margin=math.inf,
-                    solves_run=solves,
-                    status="error",
-                )
-
-            bound = float(model.ObjBound)
-            margin_bound = bound - rhs if sense == GRB.MAXIMIZE else rhs - bound
-            has_incumbent = model.SolCount > 0
-            margin_inc = None
-            if has_incumbent:
-                incumbent = float(model.ObjVal)
-                margin_inc = incumbent - rhs if sense == GRB.MAXIMIZE else rhs - incumbent
-
-            if margin_bound <= tol:
-                stopped += 1
-                worst = max(worst, margin_bound)
-            elif margin_inc is not None and margin_inc > tol:
-                # The relaxation itself pokes past the Box Face.
-                worst = max(worst, margin_inc)
-                if inputs is not None:
-                    candidate = tuple(float(v.X) for v in inputs)
-                    if confirm is None or confirm(candidate):
-                        witness_inputs = candidate
-                break
-            else:
-                worst = max(worst, margin_bound)
-            if worst > tol:
-                break
-            if time.time() - start > time_limit:
-                capped = True
-                break
-        if witness_inputs is not None or worst > tol or capped:
-            break
-
-    if witness_inputs is not None:
-        return Verdict(
-            verified=False,
-            worst_margin=worst,
-            solves_run=solves,
-            status="witness",
-            witness_inputs=witness_inputs,
-        )
-    if capped:
-        return Verdict(
-            verified=False,
-            worst_margin=worst,
-            solves_run=solves,
-            status="timeout",
-        )
-    return Verdict(
-        verified=worst <= tol,
-        worst_margin=worst,
-        solves_run=solves,
-        status="verified" if worst <= tol else "timeout",
-    )
 
 
 def encode_network(
@@ -555,29 +419,6 @@ def _encode_sequence(net, inputs, model, sensitivity, counter):
     for module in net:
         cur = _encode_module(module, cur, model, sensitivity, counter)
     return cur
-
-
-def _encode_relu_module(module, inputs, model, sensitivity):
-    names = [v.VarName for v in inputs]
-    bounds = _propagated_bounds(model, names)
-    outs = []
-    for v, (l, u) in zip(inputs, bounds):
-        v.LB, v.UB = l, u
-        if u <= 0.0:
-            # Dead neuron: ReLU output is the constant 0.
-            outs.append(model.addVar(lb=0.0, ub=0.0))
-        elif l >= 0.0:
-            # Always active: identity, no new variable needed.
-            outs.append(v)
-        else:
-            y = model.addVar(vtype=GRB.BINARY)
-            z = model.addVar(lb=0.0, ub=max(0.0, u))
-            model.addLConstr(z >= v)
-            model.addLConstr(z <= v - l * (1 - y))
-            model.addLConstr(z <= u * y)
-            outs.append(z)
-    model.update()
-    return outs
 
 
 def _encode_linear(module: nn.Linear, inputs, model, counter):

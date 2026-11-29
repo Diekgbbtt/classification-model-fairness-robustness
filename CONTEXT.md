@@ -58,6 +58,18 @@ _Avoid_: Output bound, side, constraint
 How far an output coordinate `z_j` pokes past a Box Face: `z_j - ub_j` for an upper wall, or `lb_j - z_j` for a lower wall.
 _Avoid_: Loss, error, residual
 
+**Dual Ceiling (`ObjBound`)**:
+The solver's optimistic upper bound on the Face Violation from the LP relaxation, which no real 0/1 switch assignment can ever exceed.
+_Avoid_: Best objective, primal value
+
+**Incumbent (`ObjVal`)**:
+The best real 0/1 switch assignment found so far by Gurobi during a solve, treated only as a candidate until checked on the real network.
+_Avoid_: Dual bound, proof
+
 **Witness**:
 A concrete input `x*` confirmed by plugging it into the true formula and the real PyTorch network to land outside the Target Box.
 _Avoid_: Incumbent (which is a Gurobi variable assignment before we check it on the real network), adversarial example
+
+**Verdict**:
+The structured outcome of `verify_box`, recording `verified` (`True` or `False`), `worst_margin`, `solves_run`, `status` (`"verified"`, `"witness"`, or `"timeout"`), and any confirmed `witness`.
+_Avoid_: Raw boolean, solver status code

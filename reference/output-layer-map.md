@@ -86,3 +86,28 @@ SimilarityRegion ──encode_region──▶ RegionEncoding(xp, guards, strict_
 | **B3** | **Capping Auxiliary Escape Variables** | Output neuron ranges `[z_lb, z_ub]` from network bound propagation | Setting a finite `.ub` on any extra escape variable requires knowing how far `z_j` can possibly move. |
 | **B4** | **Task 3 Classifier Output Layer** | Full MILP encoding of both encoder and classifier networks | Requires chaining the 50 encoder outputs into the classifier network. |
 | **B5** | **Full `task1(spec)` Wiring** | Network encoding module (`encode_network`) | Connecting `xp` (inputs) to real `zp` (network outputs) inside Gurobi requires the affine, ReLU, and GELU layer builders. |
+
+---
+
+## 4. Settled Grilling Decisions for Free Components (`F1` - `F5`)
+
+- **Q1 (1.a - Per-Wall Linear Objectives)**:
+  Attack one box wall at a time (up to 100 solves on the shared Gurobi model: `maximize z_j` against `ub_j` and `minimize z_j` against `lb_j`).
+  Drop the 100 face-binary switches `wup_j, wdn_j`.
+- **Q2 & Q10 (2.a + 10.a - Dual Ceiling Rule and Early Stop)**:
+  Certification reads the Dual Ceiling (`ObjBound`), never `ObjVal`.
+  Each wall solve sets two-sided stops `BestBdStop = rhs +/- tol` and `BestObjStop = rhs +/- (tol + 1e-5)` with `tol = 1e-6`, and certifies a wall when `margin_bound <= tol`.
+- **Q3 & Q6 (3.a + 6.a - Single-Pass Shared Clock and Early Exit)**:
+  Allocate the remaining spec time budget across walls in a single pass.
+  Stop the 100-wall loop immediately on the first wall that yields a confirmed `Witness` or finishes/times out with `margin_bound > tol`.
+- **Q4 & Q9 (4.a + 9.a - On-Demand Strict-Wall `tau` Nudge Preserving Sibling Branches)**:
+  Keep `x_i <= c` as the initial outer wrapper (see `docs/adr/0001-outer-input-region-and-on-demand-strict-margin.md`).
+  When a candidate input lands on an active closed strict wall `c`, add a temporary guarded row `x_i <= (c - tau) + (M + tau) * (1 - y_g)` with `tau = 1e-5` and `1e-9` solver tolerances, re-solve that wall once, and remove the temporary row in `finally`.
+- **Q5 (5.a - Pure Stdlib + Gurobi Boundary)**:
+  Keep `project_code/encoder/` free of PyTorch and Pydantic by passing the real network evaluation into the witness checker as a plain callable `forward_fn(x_list) -> z_list` / `confirm(x_list) -> bool`.
+- **Q7 & Q10 (7.a + 10.a - Presolve Retry Guard and Crash-Free Fail-Safe)**:
+  Any wall solve returning `INFEASIBLE` (3), `INF_OR_UNBD` (4), or `UNBOUNDED` (5) is retried once with `Presolve = 0` (see `docs/adr/0002-per-face-box-protocol-and-presolve-retry.md`).
+  If the retry still fails to produce a valid bound, return `Verdict(verified=False, ..., status="timeout")` rather than raising an uncaught exception.
+- **Q8 (5-Step Candidate Input & Witness Decision Tree)**:
+  Classify candidate inputs via the 5-step decision tree: (1) categorical one-hot check, (2) global bounds and exact L1/L2 norms, (3) active disjunction branch search, (4) strict-boundary hit check (`ON_STRICT_BOUNDARY` triggers `F4`, `VALID_INTERIOR` proceeds), and (5) real-network output check via `forward_fn`.
+
